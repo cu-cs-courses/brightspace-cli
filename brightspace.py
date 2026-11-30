@@ -3216,6 +3216,10 @@ def cmd_copy_quiz(args):
           + ("; the shell is empty again" if args.clear else "; the shell still holds it, and --clear empties it"))
 
 
+# What a student has of a folder past its end date, by --after-close.
+AFTER_CLOSE = {"no-access": 0, "view": 1, "hidden": 2}
+
+
 def cmd_new_folder(args):
     """An assignment folder, shaped like one that already works in this course.
 
@@ -3281,7 +3285,10 @@ def cmd_new_folder(args):
             "StartDate": local_to_utc(args.open) if args.open else None,
             "EndDate": local_to_utc(args.due) if args.due else None,
             "StartDateAvailabilityType": 0,
-            "EndDateAvailabilityType": 0,
+            # What a student has of the folder once it has closed. D2L's
+            # AVAILABILITY_T: 0 no access, 1 the folder and their own
+            # submissions but no new one, 2 hidden.
+            "EndDateAvailabilityType": AFTER_CLOSE[getattr(args, "after_close", None) or "no-access"],
         }
     if args.points:
         payload["Assessment"] = dict(payload.get("Assessment") or {},
@@ -3330,6 +3337,9 @@ def cmd_new_folder(args):
                        letters(content) == letters(back.get("CustomInstructions"))))
     if submissions:
         checks.append(("a second submission", submissions, rule_name(back.get("SubmissionsRule"))))
+    if getattr(args, "after_close", None):
+        checks.append(("after it closes", AFTER_CLOSE[args.after_close],
+                       (back.get("Availability") or {}).get("EndDateAvailabilityType")))
     if payload.get("GradeItemId"):
         checks.append(("grade item", payload["GradeItemId"], back.get("GradeItemId")))
     check_landed(checks)
@@ -5387,6 +5397,9 @@ def main(argv=None):
     x.add_argument("--points", help="what it is out of, if not the template's")
     x.add_argument("--grade-item", dest="grade_item", help="attach this grade item, by name or id")
     x.add_argument("--like", help="an existing folder to copy the settings from")
+    x.add_argument("--after-close", dest="after_close", choices=["no-access", "view", "hidden"],
+                   help="what students have of it past the due time: no-access (the default), view "
+                        "(the folder and their own submissions, no new one) or hidden")
     x.add_argument("--active", action="store_true", help="visible to students immediately")
     x.add_argument("--dry-run", action="store_true", dest="dry_run", help="print the payload and stop")
 

@@ -527,6 +527,13 @@ second copy inside Brightspace is a copy that goes stale. It refuses a name
 that already exists, so running it twice is safe, and it leaves the folder
 hidden unless you pass `--active`.
 
+**`--after-close` says what a student has of a folder once its end date has
+passed**: `no-access`, the default, `view`, the folder and their own
+submissions but no new one, or `hidden`. `view` is for a folder whose
+upload is to be opened again later, a cheat sheet for an exam after the
+deadline. It is D2L's `EndDateAvailabilityType`, 0, 1 and 2, and is read
+back like the rest.
+
 Two exceptions are worth their own flags. **`--instructions FILE`** writes an
 HTML file into the instructions instead, for a folder whose text must live
 nowhere else — an exam's problems, seen only by whoever the folder is shown to;
