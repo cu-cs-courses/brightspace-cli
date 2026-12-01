@@ -4128,7 +4128,7 @@ def quiz_remainder(plan, template, shown, done=()):
     """What is left once setup-quiz has run, printed last so it is in front of you.
     done names the steps bs-drive has already taken: questions, lockdown, visible."""
     shell = plan.get("shell")
-    if "questions" in done:
+    if "questions" in done or (plan["path"] and not plan["questions"]):
         steps = []
     elif plan["path"]:
         yml, csv_name = shown + (" --msa-as-sa" if plan["msa"] else ""), plan["csv"].name
@@ -4484,7 +4484,9 @@ def drive_steps(plan, ou):
     """[(the step's key, bs-drive's argv)] for what setup-quiz cannot do through
     the API: the questions, in up to four verbs, then LockDown Browser."""
     steps = []
-    if plan["path"]:
+    # A quiz with no questions, such as one that only holds an exam's seats,
+    # has nothing to import: bs-drive's import stops at a CSV with no Title rows.
+    if plan["path"] and plan["questions"]:
         section = plan["name"]
         steps.append(("questions", ["import", str(ou), str(plan["csv"]), "--section", section, "--go"]))
         if plan["msa"]:
@@ -4672,7 +4674,7 @@ def cmd_setup_quiz(args):
             print("    and the quiz is made visible, through the API, once its questions are in")
         done = {key for key, _ in steps} | ({"visible"} if as_flag(plan.get("visible")) and plan["path"] else set())
     elif steps:
-        if plan["path"] and plan["csv_state"] != "current":
+        if plan["path"] and plan["questions"] and plan["csv_state"] != "current":
             plan["csv"].write_text(plan["csv_text"], encoding="utf-8", newline="")
             print(f"\nwrote {plan['csv'].name}, what bs-yaml-quiz.py makes of {plan['path'].name}"
                   + (" with --msa-as-sa" if plan["msa"] else ""))
