@@ -1703,8 +1703,7 @@ def cmd_quiz(args):
     width = max(len(k) for k, _ in rows)
     for key, value in rows:
         print(f"  {key.ljust(width)}  {'—' if value in (None, '') else value}")
-    questions = s.api(f"/d2l/api/le/{s.versions()[0]}/{ou}/quizzes/{q['QuizId']}/questions/")
-    got = questions.get("Objects") if isinstance(questions, dict) else questions
+    got = quiz_questions(s, ou, q["QuizId"])
     print(f"  {'questions'.ljust(width)}  {len(got or [])}")
     for item in got or []:
         print(f"      {item.get('QuestionTypeId')}  {strip_html(str((item.get('QuestionText') or {}).get('Text') or ''))[:60]!r}")
@@ -2265,8 +2264,10 @@ def local_to_utc(text):
 
 
 def quiz_questions(s, ou, qid):
-    got = s.api(f"/d2l/api/le/{s.versions()[0]}/{ou}/quizzes/{qid}/questions/")
-    return (got.get("Objects") if isinstance(got, dict) else got) or []
+    """Every question of a quiz. The API hands them over 20 at a time, an
+    ObjectListPage with a Next; until 2026-12-01 only the first page was read,
+    so a quiz of 46 questions was counted as 20."""
+    return list(s.objects(f"/d2l/api/le/{s.versions()[0]}/{ou}/quizzes/{qid}/questions/"))
 
 
 def attempts_allowed(text):
@@ -2622,8 +2623,7 @@ def cmd_delete_quiz(args):
     q = quiz_detail(s, ou, args.quiz)
     qid = q["QuizId"]
     attempts = list(s.objects(f"/d2l/api/le/{le}/{ou}/quizzes/{qid}/attempts/"))
-    got = s.api(f"/d2l/api/le/{le}/{ou}/quizzes/{qid}/questions/")
-    questions = (got.get("Objects") if isinstance(got, dict) else got) or []
+    questions = quiz_questions(s, ou, qid)
     print(f"{q['Name']!r} (id {qid}): {len(attempts)} attempts, {len(questions)} questions, "
           f"visible to students: {yes_no(q.get('IsActive'))}, "
           f"grade item: {q.get('GradeItemId') or 'none'}")

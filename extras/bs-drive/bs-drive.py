@@ -916,6 +916,7 @@ def library(ou, section, create=False, go=False):
     p = Page(b)
     if "Question Library" not in (b.eval("document.title") or ""):
         b.close(); sys.exit("the Question Library did not open: is the session alive?")
+    whole_list(b, p)
     names = [r["name"] for r in p.js(ROWS) if r["type"] == "-" and not r["name"].startswith(STAGING)]
     if section not in names:
         if not create:
@@ -938,10 +939,42 @@ def library(ou, section, create=False, go=False):
     p.click("a", section, settle=8)            # the list's link, not the tree's: the last one on the page
     if not p.js(f"findAll(e => /^H[12]$/.test(e.tagName) && textOf(e) === {json.dumps(section)}).length"):
         b.close(); sys.exit(f"section {section!r} did not open")
+    whole_list(b, p)
     return b, p
 
 
 STAGING = "TemporaryQuestionsImportSection_"
+
+
+# The library lists 20 rows to a page, under "Results Per Page", with a page menu
+# reading "1 of 2". Until 2026-12-01 every read here took the first page for the
+# whole list: Julia's 40-question import was read back as 20 and stopped as
+# MISSING the rest, and a section past the twentieth row was "not made".
+PER_PAGE = """findAll(e => e.tagName === 'SELECT' && [...e.options].some(o => /per page/i.test(o.text)))[0]"""
+PAGES = """findAll(e => e.tagName === 'SELECT' && [...e.options].some(o => /^\\s*\\d+ of \\d+\\s*$/.test(o.text)))[0]"""
+
+
+def whole_list(b, p):
+    """The list on the screen, a section's or the library's, made one page: 200
+    rows to a page, the most the menu offers; exits when it is longer still."""
+    per = p.js(f"(() => {{ const e = {PER_PAGE}; return e ? [e.value, [...e.options].map(o => o.value)] : null; }})()")
+    if per and per[0] != per[1][-1]:
+        before = len(p.js(ROWS))
+        b.eval(f"""(() => {{ const e = {PER_PAGE}; e.value = {json.dumps(per[1][-1])};
+                   e.dispatchEvent(new Event('change', {{bubbles: true}})); }})()""")
+        for _ in range(30):
+            time.sleep(1)
+            try:
+                if b.eval("document.readyState") == "complete" and p.js(f"({PER_PAGE} || {{}}).value") == per[1][-1]:
+                    break
+            except RuntimeError:
+                pass                                 # the page reloading under the question
+        time.sleep(2)
+        if p.js(f"({PER_PAGE} || {{}}).value") != per[1][-1]:
+            b.close(); sys.exit(f"the library's Results Per Page did not become {per[1][-1]}; it showed {before} rows")
+    pages = p.js(f"(() => {{ const e = {PAGES}; return e ? e.options.length : 1; }})()")
+    if pages and pages > 1:
+        b.close(); sys.exit(f"this list has {pages} pages of {per[1][-1] if per else 'some'} rows, more than bs-drive reads")
 
 
 def cancel(b):
@@ -1205,9 +1238,10 @@ def save_question(b, p, title):
     # A mouse click on Save sends nothing here; Enter on the focused button submits the form.
     p.js("findAll(e => e.tagName === 'BUTTON' && visible(e) && textOf(e) === 'Save')[0].focus()")
     b.key("Enter")
-    listed = f"{ROWS}.some(r => r.name === {json.dumps(title)})"
-    landed = wait_for(p, f"({listed} && 'list') || ({PLACES}.length && 'in use')")
+    landed = wait_for(p, f"({ROWS}.length > 0 && 'list') || ({PLACES}.length && 'in use')")
     if landed == "list":
+        if not on_list(b, p, title):
+            sys.exit(f"{title}: Save did not go back to the section's list")
         return []
     if landed != "in use":
         sys.exit(f"{title}: Save did not go back to the section's list")
@@ -1222,7 +1256,7 @@ def save_question(b, p, title):
         sys.exit(f"{title}: not every place it is used in could be ticked; nothing saved")
     p.click_pred("e => e.tagName === 'BUTTON' && textOf(e) === 'Save' && /shared_question/.test(e.ownerDocument.location.href)",
                  settle=1, what="the Save of the page that lists where the question is used")
-    if not wait_for(p, listed):
+    if not on_list(b, p, title):
         sys.exit(f"{title}: Save did not go back to the section's list")
     return quizzes
 
@@ -1238,10 +1272,19 @@ def quiz_shuffles(ou, name):
             for q in (r.get("Objects", []) if isinstance(r, dict) else r) if q.get("QuestionTypeId") in (1, 4)}
 
 
+def on_list(b, p, title):
+    """Whether the page is back on the section's list with title on it, the
+    list made one page first, should it have come back 20 rows to a page."""
+    if not wait_for(p, f"{ROWS}.length > 0"):
+        return False
+    whole_list(b, p)
+    return bool(wait_for(p, f"{ROWS}.some(r => r.name === {json.dumps(title)})"))
+
+
 def back_to_list(b, p, title):
     """The editor's Cancel, which goes back to the list without saving."""
     p.click("button, d2l-button", "Cancel", settle=2)
-    if not wait_for(p, f"{ROWS}.some(r => r.name === {json.dumps(title)})"):
+    if not on_list(b, p, title):
         sys.exit(f"Cancel on {title!r} did not go back to the section's list")
 
 
@@ -1357,8 +1400,8 @@ def quiz_questions(ou, qi):
     bp = brightspace_module()
     s = bp.open_session(argparse.Namespace(base_url=None, course=None))
     le, _ = s.versions()
-    r = s.api(f"/d2l/api/le/{le}/{ou}/quizzes/{qi}/questions/")
-    return [q.get("Name", "") for q in (r.get("Objects", []) if isinstance(r, dict) else r)]
+    # Every page: the API hands a quiz's questions over 20 at a time.
+    return [q.get("Name", "") for q in s.objects(f"/d2l/api/le/{le}/{ou}/quizzes/{qi}/questions/")]
 
 
 def verb_add(a):
