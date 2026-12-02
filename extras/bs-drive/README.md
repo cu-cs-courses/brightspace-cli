@@ -91,6 +91,12 @@ Advanced Settings, `monitorOptional_` and the quiz's key; it implies
 box unticked and says nothing (2026-11-25), so the verb refuses it unless the
 field holds a password or `--lockdown-password PW` gives one. That password is
 Respondus's own: Brightspace's quiz password reads none beside it.
+`--monitor-mode webcam`, `webcam+screen` or `screen` picks what Monitor records,
+one of three tiles under its radio, `div`s with the ids `monitorProctorigChoice`
+and `WebcamOnly`, `WebcamAndScreen` or `ScreenOnly` (Respondus's spelling), the
+chosen one with the class `monitorProctorigChoiceSelected`; they are not form
+controls, so `--json` reads the mode on its own, and a Monitor turned on by its
+radio alone records the webcam only (2026-12-01); it implies `--monitor`.
 `--lock-in` ticks LockDown's own *Lock students into the browser until exam is
 completed* (`lockIntoLDB`), `--for-results` its *Require LockDown Browser to
 view post-exam feedback and results* (`ldbRequiredForFeedback_` and the quiz's

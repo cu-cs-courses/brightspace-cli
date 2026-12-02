@@ -1510,6 +1510,8 @@ if COOKIES_OK:
                           ({"face_detection": "block", "monitor": "false"}, "face_detection: are Respondus Monitor's"),
                           ({"live_proctoring": "skype"}, "live_proctoring: is the video system"),
                           ({"attempts": "lots"}, "attempts: is a whole number, not 'lots' -- or unlimited"),
+                          ({"monitor_mode": "everything"}, "monitor_mode: is what Respondus Monitor records"),
+                          ({"monitor_mode": "screen", "monitor": "false"}, "monitor_mode: is what Respondus Monitor records, and"),
                           ({"paging": "3"}, "paging: is all, 1, 5, 10 or sections"),
                           ({"shuffle_questions": "maybe"}, "shuffle_questions:"),
                           ({"live_proctoring": "zoom", "second_camera": "true"}, "live_proctoring: is instead of Respondus Monitor"),
@@ -1624,6 +1626,10 @@ if COOKIES_OK:
             has=["questions shuffled; 1 question per page", '"Shuffle": true', '"PagingTypeId": 1'])
         run("setup-quiz", quiz_yml("q26.yml", name="Quiz 26", paging="Sections"), "--no-shuffle-questions",
             has=["questions in order; a page break after each section", '"Shuffle": false', '"PagingTypeId": 2'])
+        # What Respondus Monitor records: three tiles under its radio, not form controls.
+        run("setup-quiz", quiz_yml("q30.yml", name="Quiz 30", monitor_mode="Webcam + Screen"),
+            has=["Respondus Monitor required, recording the webcam and the screen",
+                 "Require Respondus Monitor; the Webcam + Screen tile"])
         # LockDown's calculator and its lock-in, under its Advanced Settings.
         run("setup-quiz", quiz_yml("q29.yml", name="Quiz 29", lockdown_lock_in="true", lockdown_calculator="Scientific",
                                    lockdown_for_results="false"),
@@ -2102,19 +2108,21 @@ run("whoami", ok=False, has=["no session"])
 import importlib.util
 spec_ = importlib.util.spec_from_file_location("bs_lockdown", SCRIPT)
 bs_ = importlib.util.module_from_spec(spec_); spec_.loader.exec_module(bs_)
-got_ = {"required": True, "allow": True, "domains": "a.org,\nb.edu", "monitor": "required", "second_camera": True,
+got_ = {"required": True, "allow": True, "domains": "a.org,\nb.edu", "monitor": "required", "monitor_mode": "webcam+screen",
+        "second_camera": True,
         "lab": True, "password": "pw", "lock_in": True, "calculator": "scientific", "steps": ["photo"], "face": [],
         "form": {"enableCalc": [True, "Enable Calculator on the toolbar"], "enablePrint": [False, "Enable Printing"]}}
 argv_ = bs_.lockdown_argv(4207253, 3390287, got_)
 want_ = ["lockdown", "4207253", "3390287", "--go", "--domains", "a.org, b.edu", "--lock-in", "--no-for-results",
          "--calculator", "scientific",
-         "--lockdown-password", "pw", "--monitor", "--second-camera", "--proctored-lab", "--monitor-steps", "photo",
+         "--lockdown-password", "pw", "--monitor", "--monitor-mode", "webcam+screen", "--second-camera", "--proctored-lab", "--monitor-steps", "photo",
          "--face-detection", "none"]
 other_ = dict(got_, form={"enableCalc": [True, "Enable Calculator on the toolbar"], "enablePrint": [True, "Enable Printing"]})
 checks_ = [argv_ == want_,
            bs_.lockdown_argv(1, 2, {"required": True, "monitor": "not required"})[-1] == "--no-monitor",
            bs_.lockdown_differences(got_, got_) == [],
            bs_.lockdown_differences(got_, other_) == ["Enable Printing"],
+           bs_.lockdown_differences(got_, dict(got_, monitor_mode="webcam")) == ["what Respondus Monitor records"],
            bs_.lockdown_differences(dict(got_, form={"liveProctoringCode": ["a", ""]}),
                                     dict(got_, form={"liveProctoringCode": ["b", ""]})) == []]
 print(("ok  " if all(checks_) else "FAIL") + " copy-quiz's LockDown flags and form comparison", checks_)

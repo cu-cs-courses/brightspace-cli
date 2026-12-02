@@ -7,7 +7,7 @@ a fresh load; without --go nothing is written.
 
     bs-drive.py header   COURSE QUIZ [--header FILE | --header-html HTML] [--footer FILE | --footer-html HTML] [--json] [--go]
     bs-drive.py visible  COURSE QUIZ [--hidden] [--go]
-    bs-drive.py lockdown COURSE QUIZ --domains 'a.org, b.edu' [--off] [--[no-]monitor] [--[no-]second-camera] [--[no-]proctored-lab] [--lockdown-password PW]
+    bs-drive.py lockdown COURSE QUIZ --domains 'a.org, b.edu' [--off] [--[no-]monitor] [--monitor-mode MODE] [--[no-]second-camera] [--[no-]proctored-lab] [--lockdown-password PW]
                          [--[no-]lock-in] [--[no-]for-results] [--calculator standard|scientific|none]
                          [--monitor-steps LIST] [--face-detection LIST] [--live-proctoring SYSTEM --live-code CODE] [--go]
     bs-drive.py special-access COURSE QUIZ --user 'First Last' [--only] [--go]
@@ -501,6 +501,20 @@ LOCK_IN = "findAll(e => e.tagName === 'INPUT' && e.id === 'lockIntoLDB')[0]"
 FOR_RESULTS = "findAll(e => e.tagName === 'INPUT' && e.type === 'checkbox' && e.id.startsWith('ldbRequiredForFeedback_'))[0]"
 CALC = "findAll(e => e.tagName === 'INPUT' && e.id === 'enableCalc')[0]"
 CALC_TYPE = {"standard": "basicCalc", "scientific": "scientificCalc"}
+# What Respondus Monitor records, three tiles under "Require Respondus Monitor":
+# not form controls, so not in the form's snapshot; the chosen one carries the
+# class monitorProctorigChoiceSelected (Respondus's spelling). Monitor turned on
+# by a click on its radio is Webcam Only, which is what Julia's Final Exam in
+# 100 got on 2026-12-01, where Webcam + Screen was meant.
+MODES = {"webcam": "monitorProctorigChoiceWebcamOnly", "webcam+screen": "monitorProctorigChoiceWebcamAndScreen",
+         "screen": "monitorProctorigChoiceScreenOnly"}
+MODE_SELECTED = "monitorProctorigChoiceSelected"
+
+
+def mode_name(text):
+    """webcam, webcam+screen or screen, from the ways a person may write one; None for another."""
+    key = re.sub(r"[\s_-]+|only", "", (text or "").lower()).replace("and", "+")
+    return {"webcam": "webcam", "webcam+screen": "webcam+screen", "screen": "screen"}.get(key)
 BY_ID = "findAll(e => e.tagName === 'INPUT' && e.id === {})[0]"
 
 
@@ -526,6 +540,9 @@ def read_lockdown(p):
                         second_camera: !!({SECOND} || {{}}).checked,
                         lab: !!({LAB} || {{}}).checked,
                         lock_in: !!({LOCK_IN} || {{}}).checked,
+                        monitor_mode: (Object.entries({json.dumps(MODES)}).find(([k, id]) =>
+                                         (findAll(e => e.id === id)[0] || {{classList: {{contains: () => false}}}})
+                                           .classList.contains({json.dumps(MODE_SELECTED)})) || [''])[0],
                         for_results: !!({FOR_RESULTS} || {{}}).checked,
                         calculator: !({CALC} || {{}}).checked ? 'none' :
                                     (({BY_ID.format(json.dumps(CALC_TYPE["scientific"]))} || {{}}).checked ? 'scientific' : 'standard'),
@@ -548,7 +565,7 @@ def read_lockdown(p):
     return got
 
 
-def set_monitor(b, p, mode, second=None, steps=None, face=None, system=None, code=None, lab=None):
+def set_monitor(b, p, mode, second=None, steps=None, face=None, system=None, code=None, lab=None, record=None):
     """Proctoring on the settings page as it stands, nothing saved: mode is "required"
     (Respondus Monitor), "not required", "live" (an instructor over a video system)
     or None to leave it; with Monitor the startup steps and face detection, each a
@@ -582,6 +599,15 @@ def set_monitor(b, p, mode, second=None, steps=None, face=None, system=None, cod
                          " && e.getBoundingClientRect().width > 0", settle=2, must=False)
             if not b.eval(f"({radio} || {{}}).checked"):
                 sys.exit(f"proctoring did not become {mode}; nothing saved")
+    if record is not None:
+        TILE = f"findAll(e => e.id === {json.dumps(MODES[record])})[0]"
+        if not b.eval(f"!!({TILE} || {{}}).classList && {TILE}.classList.contains({json.dumps(MODE_SELECTED)})"):
+            r = b.eval(f"(() => {{ const e = {TILE}; if (!e) return null; e.scrollIntoView({{block: 'center'}}); return absOf(e); }})()")
+            if not r:
+                sys.exit(f"no {record} tile under Respondus Monitor; nothing saved")
+            b.click_xy(r["x"], r["y"]); time.sleep(2)
+            if not b.eval(f"{TILE}.classList.contains({json.dumps(MODE_SELECTED)})"):
+                sys.exit(f"Respondus Monitor did not come to record {record}; nothing saved")
     for names, boxes, what in ((steps, STEPS, "the startup step"), (face, FACE, "face detection's")):
         for name, box in boxes.items():
             if names is not None:
@@ -635,7 +661,11 @@ def verb_lockdown(a):
     system = None if a.live_proctoring is None else a.live_proctoring.strip().lower()
     if system is not None and system not in SYSTEMS:
         sys.exit(f"--live-proctoring: {a.live_proctoring!r} is not one of {', '.join(SYSTEMS)}")
-    monitors = a.monitor or a.second_camera or a.proctored_lab or steps is not None or face is not None
+    record = None if a.monitor_mode is None else mode_name(a.monitor_mode)
+    if a.monitor_mode is not None and not record:
+        sys.exit(f"--monitor-mode: is webcam, webcam+screen or screen, not {a.monitor_mode!r}")
+    monitors = (a.monitor or a.second_camera or a.proctored_lab or steps is not None or face is not None
+                or record is not None)
     if a.off and (monitors or system):
         sys.exit("Respondus Monitor and live proctoring run inside LockDown Browser, so --off takes neither")
     if monitors and a.monitor is False:
@@ -664,7 +694,8 @@ def verb_lockdown(a):
         if a.json:
             print(json.dumps(have)); return
         print(f"now: required={have['required']} external domains allowed={have['allow']} domains={have['domains']!r} "
-              f"monitor={have['monitor']} second camera={have['second_camera']} proctored lab={have['lab']}"
+              f"monitor={have['monitor']} records={have['monitor_mode'] or '-'} second camera={have['second_camera']}"
+              f" proctored lab={have['lab']}"
               f" exam password={have['password']!r} lock in={have['lock_in']} for results={have['for_results']}"
               f" calculator={have['calculator']}"
               f" steps={','.join(have['steps']) or 'none'} face={','.join(have['face']) or 'none'}"
@@ -676,6 +707,7 @@ def verb_lockdown(a):
                   + (f" proctoring={mode}" if mode else "")
                   + (f" second camera={a.second_camera}" if a.second_camera is not None else "")
                   + (f" proctored lab={a.proctored_lab}" if a.proctored_lab is not None else "")
+                  + (f" records={record}" if record else "")
                   + (f" exam password={a.lockdown_password!r}" if a.lockdown_password is not None else "")
                   + (f" lock in={a.lock_in}" if a.lock_in is not None else "")
                   + (f" for results={a.for_results}" if a.for_results is not None else "")
@@ -746,7 +778,7 @@ def verb_lockdown(a):
             if b.eval(f"{PASSWORD}.value") != a.lockdown_password:
                 sys.exit(f"the exam password reads {b.eval(f'{PASSWORD}.value')!r}, not {a.lockdown_password!r}; nothing saved")
         if not a.off and mode:
-            set_monitor(b, p, mode, a.second_camera, steps, face, system, a.live_code, a.proctored_lab)
+            set_monitor(b, p, mode, a.second_camera, steps, face, system, a.live_code, a.proctored_lab, record)
         p.click_pred("""e => (e.tagName === 'INPUT' || e.tagName === 'BUTTON' || e.tagName === 'A') && /Save \\+ Close/.test(e.value || e.textContent || '')""", settle=10, what="Save + Close")
         print("row after save:", (respondus_row(p, name) or ["?"])[0])
     finally:
@@ -759,7 +791,8 @@ def verb_lockdown(a):
     finally:
         b.close()
     print(f"checked on the server: required={got['required']} external domains allowed={got['allow']} domains={got['domains']!r} "
-          f"monitor={got['monitor']} second camera={got['second_camera']} proctored lab={got['lab']}"
+          f"monitor={got['monitor']} records={got['monitor_mode'] or '-'} second camera={got['second_camera']}"
+          f" proctored lab={got['lab']}"
           f" exam password={got['password']!r} lock in={got['lock_in']} for results={got['for_results']}"
           f" calculator={got['calculator']}"
           f" steps={','.join(got['steps']) or 'none'} face={','.join(got['face']) or 'none'}"
@@ -770,6 +803,8 @@ def verb_lockdown(a):
         ok &= got["monitor"] == {"live": "live proctoring"}.get(mode, mode)
     if not a.off and a.proctored_lab is not None:
         ok &= got["lab"] is a.proctored_lab
+    if not a.off and record:
+        ok &= got["monitor_mode"] == record
     if not a.off and a.lockdown_password is not None:
         ok &= got["password"] == a.lockdown_password
     if not a.off and a.lock_in is not None:
@@ -1497,6 +1532,8 @@ def main():
                    help="require Respondus Monitor, or with --no-monitor not; left alone without either")
     s.add_argument("--second-camera", dest="second_camera", action=argparse.BooleanOptionalAction,
                    help="require a second camera, which is Monitor's; left alone without either")
+    s.add_argument("--monitor-mode", dest="monitor_mode", metavar="webcam|webcam+screen|screen",
+                   help="what Respondus Monitor records: the webcam, the webcam and the screen, or the screen")
     s.add_argument("--proctored-lab", dest="proctored_lab", action=argparse.BooleanOptionalAction,
                    help="also allow a sitting in a proctored lab, no webcam recording, which is Monitor's "
                         "and needs the exam password")

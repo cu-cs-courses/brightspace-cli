@@ -3666,7 +3666,7 @@ def cmd_setup(args):
 QUIZ_KEYS = ("course", "name", "date", "like", "start", "end", "minutes", "attempts", "ip", "password",
              "points", "grade_item", "description", "header", "footer", "shell", "calendar", "special_access_only",
              "lockdown", "lockdown_domains", "lockdown_password", "lockdown_lock_in", "lockdown_for_results",
-             "lockdown_calculator", "monitor", "second_camera", "proctored_lab",
+             "lockdown_calculator", "monitor", "monitor_mode", "second_camera", "proctored_lab",
              "monitor_steps", "face_detection", "live_proctoring", "live_proctoring_code",
              "shuffle_questions", "paging", "auto_publish", "primary_view", "additional_views", "visible")
 # The quiz's paging, as the YAML names it and as PagingTypeId holds it: read off
@@ -3763,6 +3763,9 @@ def check_value(key, value, at):
                      f"{', '.join(LIVE_SYSTEMS)}, not {value!r}; monitor: false turns proctoring off")
     if key == "live_proctoring_code" and not value.strip():
         raise Failed(f"{at} live_proctoring_code: is the start code students are given, and is empty")
+    if key == "monitor_mode" and not monitor_mode_name(value):
+        raise Failed(f"{at} monitor_mode: is what Respondus Monitor records, webcam, webcam+screen or screen, "
+                     f"not {value!r}")
     if key == "lockdown_calculator" and value.strip().lower() not in ("standard", "scientific", "none"):
         raise Failed(f"{at} lockdown_calculator: is standard, scientific or none, the calculator on LockDown "
                      f"Browser's toolbar, not {value!r}")
@@ -3936,7 +3939,7 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
     plan["used"] = used
     for key in ("date", "minutes", "attempts", "points", "ip", "calendar", "special_access_only",
                 "lockdown", "lockdown_domains", "lockdown_password", "lockdown_lock_in", "lockdown_for_results",
-                "lockdown_calculator", "monitor", "second_camera", "proctored_lab",
+                "lockdown_calculator", "monitor", "monitor_mode", "second_camera", "proctored_lab",
                 "monitor_steps", "face_detection", "live_proctoring", "live_proctoring_code",
                 "shuffle_questions", "paging", "auto_publish", "visible"):
         if key in plan:
@@ -3949,6 +3952,11 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
         plan.setdefault("lockdown", "true")
     # Respondus Monitor, the webcam, runs inside LockDown Browser, and a second camera
     # is Monitor's: each asks for the one before it, and refuses its being turned off.
+    if "monitor_mode" in plan:
+        plan["monitor_mode"] = monitor_mode_name(plan["monitor_mode"])
+        if "monitor" in plan and not as_flag(plan["monitor"]):
+            raise Failed(f"{at} monitor_mode: is what Respondus Monitor records, and monitor: false turns Monitor off")
+        plan.setdefault("monitor", "true")
     for key in ("second_camera", "proctored_lab"):
         if key in plan and as_flag(plan[key]):
             if "monitor" in plan and not as_flag(plan["monitor"]):
@@ -3965,7 +3973,7 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
     if "live_proctoring" in plan:
         if "monitor" in plan and as_flag(plan["monitor"]):
             raise Failed(f"{at} live_proctoring: is instead of Respondus Monitor, and the plan has Monitor "
-                         "(monitor:, second_camera:, proctored_lab:, monitor_steps: or face_detection:)")
+                         "(monitor:, monitor_mode:, second_camera:, proctored_lab:, monitor_steps: or face_detection:)")
         plan["live_proctoring"] = plan["live_proctoring"].strip().lower()
         if "lockdown" in plan and not as_flag(plan["lockdown"]):
             raise Failed(f"{at} live_proctoring: runs inside LockDown Browser, and lockdown: false turns it off")
@@ -4098,8 +4106,9 @@ def quiz_summary(plan, template=None):
         extras.append(f"live proctoring over {plan['live_proctoring'].title()}"
                       + (f", start code {plan['live_proctoring_code']}" if "live_proctoring_code" in plan else ""))
     elif "monitor" in plan:
-        extras.append(("Respondus Monitor required" + (", with a second camera" if as_flag(plan.get("second_camera"))
-                                                       else "")
+        extras.append(("Respondus Monitor required"
+                       + (f", recording the {plan['monitor_mode'].replace('+', ' and the ')}" if "monitor_mode" in plan else "")
+                       + (", with a second camera" if as_flag(plan.get("second_camera")) else "")
                        + (", or in a proctored lab" if as_flag(plan.get("proctored_lab")) else "")
                        + (f", startup steps: {plan['monitor_steps']}" if "monitor_steps" in plan else "")
                        + (f", face detection: {plan['face_detection']}" if "face_detection" in plan else ""))
@@ -4166,6 +4175,9 @@ def quiz_remainder(plan, template, shown, done=()):
                                                        "; Monitor's Second Camera -> not required"
                                                        if "second_camera" in plan else "")
                        if as_flag(plan["monitor"]) else "; Don't require Respondus Monitor")
+            if as_flag(plan["monitor"]) and "monitor_mode" in plan:
+                monitor += ("; the " + {"webcam": "Webcam Only", "webcam+screen": "Webcam + Screen",
+                                        "screen": "Screen Only"}[plan["monitor_mode"]] + " tile")
             if as_flag(plan["monitor"]) and "proctored_lab" in plan:
                 monitor += ("; Monitor's Advanced Settings -> " + ("" if as_flag(plan["proctored_lab"]) else "don't ")
                             + "allow this exam to additionally be delivered in a proctored lab")
@@ -4336,6 +4348,8 @@ def check_quiz(s, ou, plan, by_hand=False):
                         want = sorted(x for x in plan[key].split(", ") if x != "none")
                         have = sorted(got.get({"monitor_steps": "steps", "face_detection": "face"}[key]) or [])
                         row(what, ", ".join(want) or "none", ", ".join(have) or "none", want == have)
+                if "monitor_mode" in plan:
+                    row("Monitor records", plan["monitor_mode"], got.get("monitor_mode") or "(not read)")
                 if "second_camera" in plan:
                     row("second camera", yes_no(as_flag(plan["second_camera"])), yes_no(got.get("second_camera")))
                 if "proctored_lab" in plan:
@@ -4406,6 +4420,13 @@ def same_html(a, b):
     return norm(a) == norm(b)
 
 
+def monitor_mode_name(text):
+    """webcam, webcam+screen or screen, as bs-drive's --monitor-mode takes it,
+    from the ways a file may write one; None for another."""
+    key = re.sub(r"[\s_-]+|only", "", (text or "").lower()).replace("and", "+")
+    return {"webcam": "webcam", "webcam+screen": "webcam+screen", "screen": "screen"}.get(key)
+
+
 def lockdown_argv(ou, quiz, got):
     """bs-drive's lockdown argv that gives a quiz the LockDown settings got, as
     drive_read_lockdown reads them off another: copy-quiz's, for each copy."""
@@ -4418,7 +4439,8 @@ def lockdown_argv(ou, quiz, got):
     if got.get("password"):
         argv += ["--lockdown-password", got["password"]]
     if got.get("monitor") == "required":
-        argv += ["--monitor", "--second-camera" if got.get("second_camera") else "--no-second-camera",
+        argv += ["--monitor"] + (["--monitor-mode", got["monitor_mode"]] if got.get("monitor_mode") else [])
+        argv += ["--second-camera" if got.get("second_camera") else "--no-second-camera",
                  "--proctored-lab" if got.get("lab") else "--no-proctored-lab",
                  "--monitor-steps", ", ".join(got.get("steps") or []) or "none",
                  "--face-detection", ", ".join(got.get("face") or []) or "none"]
@@ -4438,7 +4460,9 @@ def lockdown_line(got):
     parts += ([f"a {got['calculator']} calculator"] if got.get("calculator") not in (None, "none") else [])
     parts += (["an exam password"] if got.get("password") else [])
     if got.get("monitor") == "required":
-        parts.append("Respondus Monitor" + (", with a second camera" if got.get("second_camera") else "")
+        parts.append("Respondus Monitor" + (f", recording the {got['monitor_mode'].replace('+', ' and the ')}"
+                                            if got.get("monitor_mode") else "")
+                     + (", with a second camera" if got.get("second_camera") else "")
                      + (", or in a proctored lab" if got.get("lab") else ""))
     elif got.get("monitor") == "live proctoring":
         parts.append(f"live proctoring over {(got.get('system') or 'other').title()}")
@@ -4464,8 +4488,11 @@ def lockdown_differences(a, b):
         if k in MONITOR_ONLY or k.startswith("d_"):
             return mode == "required"
         return True
-    return sorted({(fa.get(k) or fb.get(k))[1] or k for k in set(fa) | set(fb)
-                   if counts(k) and (fa.get(k) or [None])[0] != (fb.get(k) or [None])[0]})
+    out = {(fa.get(k) or fb.get(k))[1] or k for k in set(fa) | set(fb)
+           if counts(k) and (fa.get(k) or [None])[0] != (fb.get(k) or [None])[0]}
+    if mode == "required" and (a or {}).get("monitor_mode") != (b or {}).get("monitor_mode"):
+        out.add("what Respondus Monitor records")      # three tiles, not in the form
+    return sorted(out)
 
 
 def drive_read_lockdown(s, ou, name):
@@ -4510,6 +4537,7 @@ def drive_steps(plan, ou):
                              if "lockdown_for_results" in plan else [])
                           + (["--calculator", plan["lockdown_calculator"]] if "lockdown_calculator" in plan else [])
                           + ([("--" if as_flag(plan["monitor"]) else "--no-") + "monitor"] if "monitor" in plan else [])
+                          + (["--monitor-mode", plan["monitor_mode"]] if "monitor_mode" in plan else [])
                           + ([("--" if as_flag(plan["second_camera"]) else "--no-") + "second-camera"]
                              if "second_camera" in plan else [])
                           + ([("--" if as_flag(plan["proctored_lab"]) else "--no-") + "proctored-lab"]
@@ -5487,6 +5515,8 @@ def main(argv=None):
                    help="the sites LockDown Browser lets a student open, one line with commas")
     x.add_argument("--monitor", action=argparse.BooleanOptionalAction,
                    help="require Respondus Monitor, the webcam, or with --no-monitor not; it takes LockDown")
+    x.add_argument("--monitor-mode", dest="monitor_mode", metavar="webcam|webcam+screen|screen",
+                   help="what Respondus Monitor records")
     x.add_argument("--second-camera", dest="second_camera", action=argparse.BooleanOptionalAction,
                    help="require a second camera, a phone, which is Monitor's")
     x.add_argument("--proctored-lab", dest="proctored_lab", action=argparse.BooleanOptionalAction,
