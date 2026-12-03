@@ -72,6 +72,7 @@ question is:
 | `items` | `O`: in the right order, each its text, or `text:` with `format:` and `feedback:`. |
 | `scoring` | `MS`, `M`, `O`: D2L's scoring rule, such as `RightAnswers` or `EquallyWeighted`. |
 | `initial_text`, `answer_key` | `WR`: what the box starts with, and the grader's key. |
+| `attachments` | `WR`: `true` lets a student attach files to the answer, an exam's zip, say; left out, they cannot. The CSV cannot carry it, so it is set in the Question Library after the import: [`bs-drive.py attachments`](../bs-drive/README.md), which `setup-quiz --go` runs. |
 | `id`, `difficulty`, `image`, `hint`, `feedback` | D2L's own rows of those names. |
 
 **A list repeated between questions is written once,** with a YAML anchor:
@@ -365,7 +366,8 @@ creates a question, nor sets LockDown Browser, so **`setup-quiz --go` hands
 those to [`bs-drive`](../bs-drive/README.md)** when it can drive a browser: it
 writes the CSV, imports it into a library section named for the quiz, adds the
 blanks of each `MSA` question, shuffles the options of each `MC` and `MS`
-question that does not say otherwise, puts the questions in the quiz, sets LockDown
+question that does not say otherwise, lets each `WR` question that says
+`attachments: true` take files, puts the questions in the quiz, sets LockDown
 and its sites, and then shows the quiz if `visible: true`, each step read back
 before the next. One call, about five and a half minutes for a two-question
 quiz with one `MSA` question, LockDown and two sites, on 2026-11-19. Where it

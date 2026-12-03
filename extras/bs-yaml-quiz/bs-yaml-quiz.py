@@ -62,12 +62,12 @@ YAML_TYPES = TYPES + ("MSA",)
 # A question's keys, in the order they are written to the YAML. A question has
 # exactly one of text (Markdown), html (as it goes in) and plain_text (no HTML).
 KEYS = ("title", "type", "id", "points", "difficulty", "image", "scoring",
-        "text", "html", "plain_text", "initial_text", "answer_key", "answers", "blanks", "width",
+        "text", "html", "plain_text", "initial_text", "answer_key", "attachments", "answers", "blanks", "width",
         "rows", "options", "shuffle", "correct", "weights", "true_feedback", "false_feedback", "choices",
         "matches", "items", "hint", "feedback")
 TEXTS = ("text", "html", "plain_text")
 OWN = {"MC": {"options", "shuffle"}, "MS": {"options", "scoring", "shuffle"}, "SA": {"answers", "width", "rows"},
-       "MSA": {"blanks", "width", "rows"}, "WR": {"initial_text", "answer_key"},
+       "MSA": {"blanks", "width", "rows"}, "WR": {"initial_text", "answer_key", "attachments"},
        "TF": {"correct", "weights", "true_feedback", "false_feedback"},
        "M": {"choices", "matches", "scoring"}, "O": {"items", "scoring"}}
 COMMON = {"title", "type", "id", "points", "difficulty", "image", "hint", "feedback", *TEXTS}
@@ -525,6 +525,8 @@ def question_rows(q, where, msa_as_sa=False):
         if key in q:
             rows.append([name, plain(q[key], where, key)])
 
+    if kind == "WR":
+        truth(q.get("attachments", "false"), where, "attachments")     # the editor's to set: see attached
     if kind in ("SA", "MSA"):
         if kind == "SA":
             answers = spliced(q.get("answers"))
@@ -621,6 +623,28 @@ def shuffled(data, where):
             at = f"{where}, question {n}" + (f" ({title})" if title else "")
             out.append((n, title, truth(q.get("shuffle", "true"), at, "shuffle")))
     return out
+
+
+def attached(data, where):
+    """[(number, title, whether learners may attach files)] for every WR
+    question, in the file's order: what bs-drive's attachments verb makes the
+    library hold, the editor's "Allow learners to insert images and add
+    attachments", which the CSV cannot carry. Off unless it says attachments:
+    true, which is how the import leaves it."""
+    out = []
+    for n, q in enumerate(data["questions"], 1):
+        if isinstance(q, dict) and q.get("type") == "WR":
+            title = q.get("title")
+            at = f"{where}, question {n}" + (f" ({title})" if title else "")
+            out.append((n, title, truth(q.get("attachments", "false"), at, "attachments")))
+    return out
+
+
+def attachment_steps(data, where):
+    """The WR questions that take attachments, as a run prints them."""
+    on = [f"  {t}" if t else f"  question {n}" for n, t, s in attached(data, where) if s]
+    return (["Then by hand, in the Question Library after the import, since the CSV cannot carry it: "
+             "Allow learners to insert images and add attachments on each of"] + on) if on else []
 
 
 def shuffle_steps(data, where):
@@ -974,7 +998,7 @@ def main(argv=None):
                 with open(dest, "w", encoding="utf-8", newline="") as f:
                     f.write(text)
                 print(f"wrote {dest}: {len(data['questions'])} questions")
-                for line in msa_steps(data, str(src)) + shuffle_steps(data, str(src)):
+                for line in msa_steps(data, str(src)) + shuffle_steps(data, str(src)) + attachment_steps(data, str(src)):
                     print(line)
             elif src.suffix == ".csv":
                 dest = pathlib.Path(args.output) if args.output else src.with_suffix(".yml")

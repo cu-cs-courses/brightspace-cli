@@ -1239,6 +1239,8 @@ def verb_blanks(a):
 
 # The editor's "Randomize answer order", the same box on an MC and an MS question.
 SHUFFLE = "findAll(e => e.tagName === 'INPUT' && e.name === 'question.choiceInteraction.shuffle')"
+# A written response's "Allow learners to insert images and add attachments".
+ATTACH = "findAll(e => e.tagName === 'INPUT' && e.name === 'question.extendedTextInteraction.enableFileUpload')"
 
 
 def wait_for(p, js, secs=30):
@@ -1252,11 +1254,11 @@ def wait_for(p, js, secs=30):
     return None
 
 
-def shuffle_box(p, title):
+def box_state(p, title, box=SHUFFLE):
     """Open title from the section's list, which the page is showing, and read
     its box: True or False, or None when the editor shows no such box."""
     p.click("a", title, settle=2)
-    got = wait_for(p, f"(() => {{ const es = {SHUFFLE}; return es.length ? [es[0].checked] : null; }})()")
+    got = wait_for(p, f"(() => {{ const es = {box}; return es.length ? [es[0].checked] : null; }})()")
     return got[0] if got else None
 
 
@@ -1296,15 +1298,17 @@ def save_question(b, p, title):
     return quizzes
 
 
-def quiz_shuffles(ou, name):
-    """{question name: whether its options are shuffled} in a quiz, read through
-    the API: QuestionInfo's Randomize, on a multiple choice and a multi-select."""
+def quiz_boxes(ou, name, field="Randomize", types=(1, 4)):
+    """{question name: the box} in a quiz, read through the API: QuestionInfo's
+    field on the questions of the given types. Randomize on a multiple choice (1)
+    and a multi-select (4) is whether its options are shuffled; EnableAttachments
+    on a written response (7), whether learners may attach files."""
     qi, _ = quiz(ou, name)
     bp = brightspace_module()
     s = bp.open_session(argparse.Namespace(base_url=None, course=None))
     r = s.api(f"/d2l/api/le/{s.versions()[0]}/{ou}/quizzes/{qi}/questions/")
-    return {q.get("Name"): bool((q.get("QuestionInfo") or {}).get("Randomize"))
-            for q in (r.get("Objects", []) if isinstance(r, dict) else r) if q.get("QuestionTypeId") in (1, 4)}
+    return {q.get("Name"): bool((q.get("QuestionInfo") or {}).get(field))
+            for q in (r.get("Objects", []) if isinstance(r, dict) else r) if q.get("QuestionTypeId") in types}
 
 
 def on_list(b, p, title):
@@ -1323,20 +1327,13 @@ def back_to_list(b, p, title):
         sys.exit(f"Cancel on {title!r} did not go back to the section's list")
 
 
-def verb_shuffle(a):
-    """Every MC and MS question's "Randomize answer order" as the quiz file has
-    it, on unless a question says shuffle: false. One browser goes from question
-    to question, since Save and Cancel both land on the section's list; a fresh
-    one reads back those it changed, and the API each quiz's copy it changed:
-    a question already in a quiz is changed there too."""
+def set_boxes(a, want, box, what, on_word, off_word, field, types):
+    """Each question's box as want has it, [(number, title, on)]: one browser
+    goes from question to question, since Save and Cancel both land on the
+    section's list; a fresh one reads back those it changed, and the API each
+    quiz's copy it changed: a question already in a quiz is changed there too.
+    what names the box, as the editor does; on_word and off_word say a state."""
     ou = org_unit(a.course)
-    yq = yaml_quiz()
-    try:
-        want = yq.shuffled(yq.load(pathlib.Path(a.file).read_text()), a.file)
-    except yq.Failed as e:
-        sys.exit(str(e))
-    if not want:
-        sys.exit(f"{a.file} has no MC or MS question")
     untitled = [str(n) for n, t, _ in want if not t]
     if untitled:
         sys.exit(f"{a.file}: question {', '.join(untitled)} has no title, which is how the library finds it")
@@ -1348,16 +1345,16 @@ def verb_shuffle(a):
         if bad:
             sys.exit(f"{a.section!r} does not hold exactly one of each: {'; '.join(bad)}; import it first, once")
         for _, title, on in want:
-            have = shuffle_box(p, title)
+            have = box_state(p, title, box)
             if have is None:
-                sys.exit(f"{title}: the editor shows no Randomize answer order box")
-            print(f"{title}: options {'shuffled' if have else 'in order'}"
-                  + ("" if have == on else f"; the file has them {'shuffled' if on else 'in order'}"))
+                sys.exit(f"{title}: the editor shows no {what} box")
+            print(f"{title}: {on_word if have else off_word}"
+                  + ("" if have == on else f"; the file has it {on_word if on else off_word}"))
             if have == on or not a.go:
                 back_to_list(b, p, title); continue
-            r = p.js(f"(() => {{ const e = {SHUFFLE}[0]; e.scrollIntoView({{block: 'center'}}); return absOf(e); }})()")
+            r = p.js(f"(() => {{ const e = {box}[0]; e.scrollIntoView({{block: 'center'}}); return absOf(e); }})()")
             b.click_xy(r["x"], r["y"]); time.sleep(1)
-            if p.js(f"{SHUFFLE}[0].checked") != on:
+            if p.js(f"{box}[0].checked") != on:
                 sys.exit(f"{title}: the box did not change; nothing saved")
             changed.append((title, on, save_question(b, p, title)))
     finally:
@@ -1368,24 +1365,53 @@ def verb_shuffle(a):
     bad = False
     try:
         for title, on, _ in changed:
-            got = shuffle_box(p, title)
+            got = box_state(p, title, box)
             back_to_list(b, p, title)
             bad |= got != on
-            print(f"  checked on the server: {title}, options "
-                  + ("shuffled" if got else "in order") + ("" if got == on else ", NOT as the file has them"))
+            print(f"  checked on the server: {title}, " + (on_word if got else off_word)
+                  + ("" if got == on else ", NOT as the file has it"))
     finally:
         b.close()
     for name in sorted({x for _, _, quizzes in changed for x in quizzes}):
-        held = quiz_shuffles(ou, name)
+        held = quiz_boxes(ou, name, field, types)
         for title, on, quizzes in changed:
             if name in quizzes:
                 got = held.get(title)
                 bad |= got != on
-                print(f"  checked on the server: {title} in {name}, options "
-                      + ("missing" if got is None else "shuffled" if got else "in order")
-                      + ("" if got == on else ", NOT as the file has them"))
+                print(f"  checked on the server: {title} in {name}, "
+                      + ("missing" if got is None else on_word if got else off_word)
+                      + ("" if got == on else ", NOT as the file has it"))
     if bad:
         sys.exit(1)
+
+
+def verb_shuffle(a):
+    """Every MC and MS question's "Randomize answer order" as the quiz file has
+    it, on unless a question says shuffle: false."""
+    yq = yaml_quiz()
+    try:
+        want = yq.shuffled(yq.load(pathlib.Path(a.file).read_text()), a.file)
+    except yq.Failed as e:
+        sys.exit(str(e))
+    if not want:
+        sys.exit(f"{a.file} has no MC or MS question")
+    set_boxes(a, want, SHUFFLE, "Randomize answer order", "options shuffled", "options in order",
+              "Randomize", (1, 4))
+
+
+def verb_attachments(a):
+    """Every WR question's "Allow learners to insert images and add attachments"
+    as the quiz file has it, off unless a question says attachments: true: an
+    exam handed in as a file attached to its one written response needs it on."""
+    yq = yaml_quiz()
+    try:
+        want = yq.attached(yq.load(pathlib.Path(a.file).read_text()), a.file)
+    except yq.Failed as e:
+        sys.exit(str(e))
+    if not want:
+        sys.exit(f"{a.file} has no WR question")
+    set_boxes(a, want, ATTACH, "Allow learners to insert images and add attachments",
+              "attachments allowed", "no attachments", "EnableAttachments", (7,))
 
 
 # Add Existing's dialog draws its rows in closed shadow roots, so a box is found
@@ -1569,6 +1595,10 @@ def main():
     s.add_argument("course"); s.add_argument("file", help="the quiz's YAML; an MC or MS question is shuffled unless it says shuffle: false")
     s.add_argument("--section", required=True, help="the section the questions were imported into")
     s.add_argument("--go", action="store_true"); s.set_defaults(fn=verb_shuffle)
+    s = sub.add_parser("attachments", help="each WR question's Allow learners to insert images and add attachments, as its quiz YAML has it")
+    s.add_argument("course"); s.add_argument("file", help="the quiz's YAML; a WR question takes attachments if it says attachments: true")
+    s.add_argument("--section", required=True, help="the section the questions were imported into")
+    s.add_argument("--go", action="store_true"); s.set_defaults(fn=verb_attachments)
     s = sub.add_parser("add", help="Add Existing: a section's questions, by the CSV's titles, into a quiz"); common(s)
     s.add_argument("file", help="the CSV whose titles say which questions")
     s.add_argument("--section", required=True, help="the library section they were imported into")

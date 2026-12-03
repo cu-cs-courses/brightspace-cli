@@ -343,6 +343,21 @@ check("shuffle never reaches the CSV", (tmp / "shuf.csv").read_bytes() == (tmp /
 check("shuffled: every MC and MS question, on unless it says shuffle: false",
       bq.shuffled(bq.load(SHUF), "x") == [(1, "One", True), (2, "Two", True), (3, "Three", False)],
       bq.shuffled(bq.load(SHUF), "x"))
+# --- attachments on a written response: the editor's, never the CSV's ---------------------
+ATT = ("questions:\n- title: Essay\n  type: WR\n  attachments: true\n  text: Write.\n"
+       "- title: Note\n  type: WR\n  text: Write.\n"
+       "- title: Pick\n  type: MC\n  text: Pick.\n  options:\n  - 100: a\n  - 0: b\n")
+yml("att.yml", ATT)
+run("att.yml", has=["Allow learners to insert images and add attachments on each of\n  Essay\n"], lacks=["  Note\n"])
+yml("noatt.yml", ATT.replace("  attachments: true\n", ""))
+run("noatt.yml", lacks=["attachments on each of"])
+check("attachments never reach the CSV", (tmp / "att.csv").read_bytes() == (tmp / "noatt.csv").read_bytes())
+check("attached: every WR question, off unless it says attachments: true",
+      bq.attached(bq.load(ATT), "x") == [(1, "Essay", True), (2, "Note", False)], bq.attached(bq.load(ATT), "x"))
+yml("badatt.yml", ATT.replace("attachments: true", "attachments: maybe"))
+run("badatt.yml", ok=False, has=["attachments is true or false"])
+yml("mcatt.yml", ATT.replace("  type: MC\n", "  type: MC\n  attachments: true\n"))
+run("mcatt.yml", ok=False)
 check("an untitled question is named by its number",
       bq.shuffle_steps(bq.load(SHUF.replace("- title: One\n  type", "- type")), "x")[1] == "  question 1")
 yml("all-off.yml", SHUF.replace("  type: MC\n  text", "  type: MC\n  shuffle: false\n  text")

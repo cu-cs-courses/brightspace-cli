@@ -446,7 +446,9 @@ takes, to add in the Question Library before *Add Existing*. An `MC` or `MS`
 question's options are [shuffled](extras/bs-yaml-quiz/README.md#shuffled-options)
 unless it says `shuffle: false`, which the CSV cannot carry either: the steps
 tick *Randomize answer order* on each, before *Add Existing* too, and `--check`
-reads each quiz question's back.
+reads each quiz question's back. A `WR` question that says `attachments: true`
+gets *Allow learners to insert images and add attachments* the same way, for
+an exam handed in as a file attached to its one question.
 
 **Every key of the block is a flag too**, which wins over the block, so a quiz
 whose questions are written in Brightspace needs no file:
@@ -465,7 +467,7 @@ like, instead of Monitor) and `visible`, flags of the same names, and `--go` tak
 every step the API has no route for through
 [`extras/bs-drive/`](extras/bs-drive/README.md) when `chromium` is on `PATH`
 and Python has `websocket-client`: the questions in, the blanks, the options
-shuffled, Add Existing,
+shuffled, a written response's attachments, Add Existing,
 the header and footer (`header:` and `footer:`, Markdown, through the
 editor so that `{OrgDefinedId}` stays each student's), LockDown and its
 sites, Monitor with its steps and second camera or live proctoring, then the

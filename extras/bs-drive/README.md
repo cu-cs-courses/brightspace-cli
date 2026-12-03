@@ -15,6 +15,7 @@ fresh load of the page and says `checked on the server:`.
     bs-drive.py import   COURSE FILE.csv --section NAME [--go]
     bs-drive.py blanks   COURSE FILE.yml --section NAME [--go]
     bs-drive.py shuffle  COURSE FILE.yml --section NAME [--go]
+    bs-drive.py attachments COURSE FILE.yml --section NAME [--go]
     bs-drive.py add      COURSE QUIZ FILE.csv --section NAME [--go]
     bs-drive.py shot     COURSE QUIZ FILE.png
 
@@ -26,8 +27,8 @@ page, prints what is there and writes nothing.** With it, the verb writes,
 closes the browser, opens the page again and reads the setting back; a readback
 that differs from what was asked exits 1.
 
-It needs `chromium` on `PATH` and `websocket-client`, and `blanks` and
-`shuffle` need `pyyaml` too, since it reads the quiz through `bs-yaml-quiz`:
+It needs `chromium` on `PATH` and `websocket-client`, and `blanks`,
+`shuffle` and `attachments` need `pyyaml` too, since it reads the quiz through `bs-yaml-quiz`:
 
     nix-shell -p chromium python3Packages.websocket-client python3Packages.pyyaml --run \
       './bs-drive.py visible 120 "Progress Exam 3"'
@@ -162,6 +163,17 @@ reads each quiz's copy back through the API. So a quiz made before its options
 were shuffled is fixed with the same verb on its section. Three questions, one
 of them changed, took a minute on 2026-11-19.
 
+**`attachments`** is the same verb for a Written Response question's *Allow
+learners to insert images and add attachments*, which the CSV cannot carry
+either and the import leaves off. A `WR` question takes attachments if the
+YAML says `attachments: true`, and not otherwise; the verb opens each `WR`
+question in the section, makes its box say so, and reads it back the same
+ways, a quiz's copy through the API as `QuestionInfo`'s `EnableAttachments`
+on a `QuestionTypeId` of 7. It is what an exam handed in as a file needs: one
+Written Response question holding the problems, and the zip attached to it.
+Ticked first by a one-off script on 2026-12-03, for an exam's make-up,
+then made a verb the same day.
+
 **`add`** is the quiz's *Add Existing*: it opens *Browse Question Library*,
 opens the section, ticks the question of each title the CSV has, checks that
 exactly those are ticked and no section is, and imports them. It reads the
@@ -184,11 +196,12 @@ plan. Run by hand, they are:
     bs-drive.py import   120 q9.csv --section 'Quiz 9' --go
     bs-drive.py blanks   120 q9.yml --section 'Quiz 9' --go
     bs-drive.py shuffle  120 q9.yml --section 'Quiz 9' --go
+    bs-drive.py attachments 120 q9.yml --section 'Quiz 9' --go     # a WR question with attachments: true
     bs-drive.py add      120 'Quiz 9' q9.csv --section 'Quiz 9' --go
     bs-drive.py lockdown 120 'Quiz 9' --domains 'cu-cs-courses.site, docs.oracle.com' --go
 
 `setup-quiz --check` reads LockDown back through `lockdown --json`, and each
-question's shuffle through the API. The web page runs both as jobs, since
+question's shuffle and attachments through the API. The web page runs both as jobs, since
 five minutes is longer than a request should wait: the button sends the
 browser to the job's page, which shows each step as it goes (until
 2026-11-24 it set `BRIGHTSPACE_BY_HAND` and left them printed).
@@ -297,6 +310,13 @@ the same things.
   `input[name="question.choiceInteraction.shuffle"]`, under the options. The
   quiz-questions API reads it on a quiz's copy as `QuestionInfo`'s `Randomize`,
   on a multiple choice (`QuestionTypeId` 1) and a multi-select (4).
+- **A written response's attachments box is
+  `input[name="question.extendedTextInteraction.enableFileUpload"]`**, labelled
+  *Allow learners to insert images and add attachments* (the older UI's
+  *Enable inserted images and attachments*), beside *Enable HTML Editor for
+  learner responses*, `question.extendedTextInteraction.textFormat`. It saves
+  the way *Randomize answer order* does, and the API reads it as
+  `EnableAttachments`.
 - **Save on a question that is in a quiz goes to *Question In Use***,
   `shared_question.d2l` in a frame of its own: a box per place the question is
   used, `gridObjects_cb`, labelled *Select <place>*, the library's ticked and

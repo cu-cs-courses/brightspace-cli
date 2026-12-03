@@ -2474,9 +2474,10 @@ def cmd_new_quiz(args):
         template = quiz_detail(open_session(args, c_from.host), c_from.ou, args.like)
         template_from = args.like_from
     if make_quiz(args, template=template, template_from=template_from):
-        print("Left to do by hand, because no API route creates a question:")
-        print("  its questions -- imported from a CSV, or one Written Response question with")
-        print("  'Enable inserted images and attachments' ticked for files -- then make it visible.")
+        print("Left to do, because no API route creates a question: its questions, from a quiz")
+        print("  YAML by bs-drive's import, add and, for a Written Response handed in as a file,")
+        print("  attachments (its 'Allow learners to insert images and add attachments'); then")
+        print("  make it visible. setup-quiz does all of it from the YAML in one call.")
 
 
 def make_quiz(args, description=None, item_hint="--grade-item attaches one", template=None,
@@ -3891,6 +3892,7 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
             csv_text = fmt.to_csv(data, str(path), msa_as_sa=True)
             msa = fmt.msa_by_hand(data, str(path))
             shuffle = fmt.shuffled(data, str(path))
+            attach = fmt.attached(data, str(path))
         except fmt.Failed as e:
             raise Failed(str(e))
         block = data.get("brightspace") or {}
@@ -4051,11 +4053,12 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
                 plan[f"{key}_html"] = fmt.md_html(plan[key], f"{at} {key}")
             except fmt.Failed as e:
                 raise Failed(str(e))
-    plan |= {"path": path, "questions": None, "csv_state": None, "msa": [], "shuffle": [], "csv_text": csv_text}
+    plan |= {"path": path, "questions": None, "csv_state": None, "msa": [], "shuffle": [], "attach": [],
+             "csv_text": csv_text}
     if path:
         csv_path = path.with_suffix(".csv")
         have = csv_path.read_bytes().decode("utf-8") if csv_path.exists() else None
-        plan |= {"csv": csv_path, "questions": len(data["questions"]), "msa": msa, "shuffle": shuffle,
+        plan |= {"csv": csv_path, "questions": len(data["questions"]), "msa": msa, "shuffle": shuffle, "attach": attach,
                  "worth": sum(float(q.get("points", fmt.POINTS)) for q in data["questions"]),
                  "csv_state": None if have is None else "current" if have == csv_text else "stale"}
     return plan
@@ -4154,6 +4157,10 @@ def quiz_remainder(plan, template, shown, done=()):
             # Before Add Existing too, as the blanks are: see drive_steps.
             steps.append("Question Library -> each of these -> Randomize answer order, which the CSV cannot "
                          "carry:\n" + "\n".join("    " + t for t in on))
+        on = [t or f"question {n}" for n, t, s in plan["attach"] if s]
+        if on:
+            steps.append("Question Library -> each of these -> Allow learners to insert images and add "
+                         "attachments, which the CSV cannot carry:\n" + "\n".join("    " + t for t in on))
         steps.append(f"{plan['name']} -> Add Existing -> the {plan['questions']} questions it imported.")
     else:
         steps = [f"Its questions: {plan['name']} -> Add/Edit Questions, written there or imported\n"
@@ -4278,6 +4285,15 @@ def check_quiz(s, ou, plan, by_hand=False):
             mine = [(t, on) for _, t, on in plan["shuffle"] if t in by_name]
             off = [f"{t} {'shuffled' if by_name[t] else 'in order'}" for t, on in mine if by_name[t] != on]
             row("options shuffled", f"{sum(on for _, _, on in plan['shuffle'])} of {len(plan['shuffle'])}",
+                (f"{sum(by_name[t] for t, _ in mine)} of {len(mine)}" if mine else "(none in the quiz yet)")
+                + (": " + "; ".join(off) if off else ""), not off)
+        if plan["attach"]:
+            # QuestionInfo's EnableAttachments, on a written response (type 7).
+            by_name = {x.get("Name"): bool((x.get("QuestionInfo") or {}).get("EnableAttachments")) for x in held
+                       if x.get("QuestionTypeId") == 7}
+            mine = [(t, on) for _, t, on in plan["attach"] if t in by_name]
+            off = [f"{t} {'takes attachments' if by_name[t] else 'takes none'}" for t, on in mine if by_name[t] != on]
+            row("attachments allowed", f"{sum(on for _, _, on in plan['attach'])} of {len(plan['attach'])}",
                 (f"{sum(by_name[t] for t, _ in mine)} of {len(mine)}" if mine else "(none in the quiz yet)")
                 + (": " + "; ".join(off) if off else ""), not off)
         if "description" in plan:
@@ -4522,6 +4538,10 @@ def drive_steps(plan, ou):
         # after this has its options shuffled from the start.
         if any(on for _, _, on in plan["shuffle"]):
             steps.append(("questions", ["shuffle", str(ou), str(plan["path"]), "--section", section, "--go"]))
+        # The import leaves a written response without attachments, as the editor's
+        # box is not in the CSV; ticked here, before Add Existing, the quiz's copy has it.
+        if any(on for _, _, on in plan["attach"]):
+            steps.append(("questions", ["attachments", str(ou), str(plan["path"]), "--section", section, "--go"]))
         steps.append(("questions", ["add", str(ou), plan["name"], str(plan["csv"]), "--section", section, "--go"]))
     if "header" in plan or "footer" in plan:
         steps.append(("header", ["header", str(ou), plan["name"], "--go"]

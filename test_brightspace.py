@@ -1700,6 +1700,28 @@ if COOKIES_OK:
             '  - prompt: "`y` holds"\n    answers:\n    - 2\n    - "2.0"\n', "")),
             ok=False, has=["question 3", "one blank is a short answer, type: SA"], lacks=["Traceback"])
 
+        # A written response handed in as a file: attachments: true is a step after
+        # the import, before Add Existing, and --check reads it off the quiz's copy,
+        # QuestionInfo's EnableAttachments.
+        WR_QUESTIONS = ('questions:\n- title: Q1 The program\n  type: WR\n  attachments: true\n'
+                        '  points: 10\n  text: Write it, and attach the zip.\n'
+                        '- title: Q2 A note\n  type: WR\n  text: Anything to add?\n')
+        q30 = quiz_yml("q30.yml", name="Quiz 30", questions=WR_QUESTIONS, points="11")
+        run("setup-quiz", q30,
+            has=[" 2. Question Library -> each of these -> Allow learners to insert images and add attachments, "
+                 "which the CSV cannot carry:\n    Q1 The program\n 3. Quiz 30 -> Add Existing"],
+            lacks=["    Q2 A note", "Randomize answer order", "Traceback"])
+        run("setup-quiz", q30, "--go", has=["created quiz 'Quiz 30'"])
+        made = QUIZZES_MADE[-1]
+        def wr_copies(first):
+            return [{"QuestionTypeId": 7, "Name": "Q1 The program", "QuestionInfo": {"EnableAttachments": first}},
+                    {"QuestionTypeId": 7, "Name": "Q2 A note", "QuestionInfo": {"EnableAttachments": False}}]
+        COPIED[made["QuizId"]] = wr_copies(False)
+        t = run("setup-quiz", q30, "--check", ok=False, has=["DIFFERS"])
+        fails += not re.search(r"\nattachments allowed +1 of 2 +0 of 2: Q1 The program takes none +DIFFERS\n", t)
+        COPIED[made["QuizId"]] = wr_copies(True)
+        run("setup-quiz", q30, "--check", has=["attachments allowed  1 of 2"], lacks=["DIFFERS"])
+
         # The same file on the page: pasted or chosen, then checked, made or compared.
         proc, wport, first = start_web()
         here = f"127.0.0.1:{wport}"
