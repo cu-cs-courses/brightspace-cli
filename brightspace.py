@@ -2254,6 +2254,30 @@ def cmd_announcements(args):
     emit(args, rows, ["id", "appears", "", "title"], shown)
 
 
+def cmd_delete_announcement(args):
+    """Delete one announcement, named by its id or its exact title: the API
+    deletes what it will not create (2026-12-04, the 120 Devshell). Without --go
+    it shows what would go; with it, it deletes and reads the list back."""
+    s, ou, _ = course(args)
+    le, _ = s.versions()
+    items = s.api(f"/d2l/api/le/{le}/{ou}/news/") or []
+    want = args.announcement.strip()
+    hits = [n for n in items if str(n.get("Id")) == want] or \
+           [n for n in items if (n.get("Title") or "").strip() == want]
+    if len(hits) != 1:
+        raise Failed(f"{len(hits)} announcements are {want!r}" + (": give its id, from `announcements`" if hits else "")
+                     + ("" if hits else "; `announcements` lists them"))
+    n = hits[0]
+    print(f"announcement {n['Id']}, {n.get('Title')!r}: " + ("published" if n.get("IsPublished") else "a draft, or scheduled")
+          + f", appearing {local(n.get('StartDate')) or 'now'}" + (f", gone {local(n.get('EndDate'))}" if n.get("EndDate") else ""))
+    if not args.go:
+        print("  nothing deleted; --go deletes it")
+        return
+    s.send("DELETE", f"/d2l/api/le/{le}/{ou}/news/{n['Id']}", None)
+    left = [x.get("Id") for x in s.api(f"/d2l/api/le/{le}/{ou}/news/") or []]
+    check_landed([("gone from the announcements", False, n["Id"] in left)], "deleted")
+
+
 def local_to_utc(text):
     """'2026-09-29 12:30' in this machine's timezone -> what D2L wants."""
     try:
@@ -5504,6 +5528,10 @@ def main(argv=None):
     x.add_argument("--site", help="the course website repo to read (default: its site in the courses file)")
     x = with_course("announcements", cmd_announcements, help="the latest announcements, when each appears")
     x.add_argument("--last", type=int, default=10, help="how many (default 10)")
+    x = with_course("delete-announcement", cmd_delete_announcement, description=cmd_delete_announcement.__doc__,
+                    help="delete one announcement, by its id or its exact title")
+    x.add_argument("announcement", help="its id, from announcements, or its exact title")
+    x.add_argument("--go", action="store_true", help="delete it; without this, only show it")
 
     x = sub.add_parser("setup-quiz", help="a quiz and its grade item, from its YAML, its flags and its course's defaults",
                        description=cmd_setup_quiz.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)

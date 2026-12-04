@@ -422,6 +422,10 @@ class H(BaseHTTPRequestHandler):
         base = f"/d2l/api/le/1.99/{OU}/"
         if not self.headers.get("X-Csrf-Token"):
             return self.send(403, "CSRF token required", "text/plain")
+        m = re.fullmatch(r"/d2l/api/le/1\.99/\d+/news/(\d+)", self.path)
+        if m:
+            NEWS[:] = [n for n in NEWS if str(n["Id"]) != m.group(1)]
+            return self.send(200, b"")
         sb = f"/d2l/api/le/1.99/{SHELL}/quizzes/"
         if self.path.startswith(sb):
             SHELLS["quizzes"] = [x for x in SHELLS["quizzes"] if str(x["QuizId"]) != self.path[len(sb):]]
@@ -1306,6 +1310,14 @@ if COOKIES_OK:
     proc.terminate(); proc.wait()
     # Announcements are read, not written: see brightspace.py for why.
     run("announcements", "240", has=["Class 9, Closing Journal", "2026-09-23 15:21", "Scratch", "draft"])
+    run("delete-announcement", "240", "Nothing", ok=False, has=["0 announcements are 'Nothing'"])
+    run("delete-announcement", "240", "Scratch", has=["announcement 901, 'Scratch': a draft, or scheduled",
+                                                      "nothing deleted; --go deletes it"])
+    fails += len(NEWS) != 2
+    run("delete-announcement", "240", "901", "--go", has=["checked on the server: gone from the announcements"])
+    fails += [n["Id"] for n in NEWS] != [900]
+    NEWS.append({"Id": 901, "Title": "Scratch", "StartDate": "2026-12-31T05:01:00.000Z",
+                 "IsPublished": False, "Body": {"Text": "", "Html": ""}})
     run("new-folder", "240", "Assignment 5", ok=False, has=["already exists"])
     # A folder restricted to some file types reads them back as a list, which a
     # write refuses outright; the clone goes without them, and says so.

@@ -42,6 +42,7 @@ Python 3.11 or newer; the suite runs on 3.11 and 3.13.
     ./brightspace.py views 240 'Quiz 9'          what students see of an attempt, as a quiz file's YAML
     ./brightspace.py classlist 240
     ./brightspace.py announcements 240
+    ./brightspace.py delete-announcement 240 'Class 9, Closing Journal' [--go]
     ./brightspace.py checklists 115-01         the checklists; named, one's items as new-checklist takes them
     ./brightspace.py ping                   one call, to keep the session from idling out
     ./brightspace.py keepalive              the same for every session in the keepalive file
@@ -762,7 +763,8 @@ documentation allows: JSON and multipart/mixed, the body as `RichTextInput` and
 as `RichText`, every documented field, published and draft, LE 1.50 to 1.99,
 with cookies and with a minted bearer token. `announcements` reads them, which
 works, and [`bs-drive.py announce`](extras/bs-drive/README.md) posts one through
-the Announcements tool's own form, at the time it is to appear.
+the Announcements tool's own form, at the time it is to appear. Deleting one
+the API does: `delete-announcement COURSE ID-or-TITLE --go`.
 
 *Per-question quiz results.* `quizzes` gives the attempt counts, which is the
 denominator the Statistics page does not print.
