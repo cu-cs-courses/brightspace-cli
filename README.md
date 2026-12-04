@@ -377,6 +377,8 @@ can be checked the morning of the exam in one command rather than five tabs.
         --link https://example.edu/cmsc-120/assignments/a5-arrays.html
     ./brightspace.py new-item 120 'Assignment 5' --like 'Assignment 4' --folder 'Assignment 5'
     ./brightspace.py new-item 120 'Practice test' --text --hidden   a comment for each student, no score
+    ./brightspace.py new-folder 120 'Practice test' --like A1 --type observed --ungraded --no-due
+                                    a folder for feedback alone: nothing to hand in, nothing to score
     ./brightspace.py setup 120 a6 [--go|--check]
     ./brightspace.py setup-quiz quizzes/q5-pointers/q5-pointers.yml [--go|--check]
     ./brightspace.py setup-quiz --course 120 --name 'Quiz 6' --date 2026-10-12 [--go|--check]

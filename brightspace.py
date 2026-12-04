@@ -3275,6 +3275,10 @@ def cmd_copy_quiz(args):
 AFTER_CLOSE = {"no-access": 0, "view": 1, "hidden": 2}
 
 
+# D2L's DROPBOXTYPE_T, a folder's SubmissionType.
+SUBMISSION_TYPE = {"file": 0, "text": 1, "on-paper": 2, "observed": 3}
+
+
 def cmd_new_folder(args):
     """An assignment folder, shaped like one that already works in this course.
 
@@ -3348,6 +3352,28 @@ def cmd_new_folder(args):
     if args.points:
         payload["Assessment"] = dict(payload.get("Assessment") or {},
                                      ScoreDenominator=float(args.points))
+    # A folder for feedback alone: what students hand in, nothing to score, and
+    # no dates of the template's. Added 2026-12-03 for 120's practice for the
+    # final, an "Observed in person" folder copied from Presentation (Artem:
+    # "create an assignment with 'Submission type' equal to 'Observed in person'").
+    if getattr(args, "type", None):
+        payload["SubmissionType"] = SUBMISSION_TYPE[args.type]
+        # Each type allows only some completion types, and the template's is
+        # refused for another type: "CompletionType must be one of the
+        # SubmissionType's supported completion types" (Devshell, 2026-12-03).
+        # A file or text folder is complete on submission (0), as every folder
+        # here is; an on-paper or observed one on evaluation (3), as 120's
+        # Presentation folder is.
+        payload["CompletionType"] = 0 if args.type in ("file", "text") else 3
+        # and only a file or text folder has a rule for a second submission
+        # ("Submissions Rule is supported only with File or FileOrText or Text").
+        if args.type not in ("file", "text"):
+            payload["SubmissionsRule"] = None
+    if getattr(args, "ungraded", False):
+        payload["Assessment"] = dict(payload.get("Assessment") or {}, ScoreDenominator=None, Rubrics=[])
+    if getattr(args, "no_due", False):
+        payload["DueDate"] = None
+        payload["Availability"] = None
     if args.grade_item:
         want = args.grade_item
         items = grade_items(s, ou)
@@ -3397,6 +3423,10 @@ def cmd_new_folder(args):
                        (back.get("Availability") or {}).get("EndDateAvailabilityType")))
     if payload.get("GradeItemId"):
         checks.append(("grade item", payload["GradeItemId"], back.get("GradeItemId")))
+    if getattr(args, "type", None):
+        checks.append(("submission type", SUBMISSION_TYPE[args.type], back.get("SubmissionType")))
+    if getattr(args, "no_due", False):
+        checks.append(("no due date", None, back.get("DueDate")))
     check_landed(checks)
 
 
@@ -5505,6 +5535,11 @@ def main(argv=None):
                    help="what students have of it past the due time: no-access (the default), view "
                         "(the folder and their own submissions, no new one) or hidden")
     x.add_argument("--active", action="store_true", help="visible to students immediately")
+    x.add_argument("--type", choices=list(SUBMISSION_TYPE),
+                   help="what students hand in; observed is Observed in person, nothing to hand in")
+    x.add_argument("--ungraded", action="store_true", help="nothing to score: no points and no rubric")
+    x.add_argument("--no-due", action="store_true", dest="no_due",
+                   help="no due date and no availability dates, whatever the template has")
     x.add_argument("--dry-run", action="store_true", dest="dry_run", help="print the payload and stop")
 
     x = with_course("set-quiz", cmd_set_quiz, help="change a quiz's name, shuffle or auto-publish")
