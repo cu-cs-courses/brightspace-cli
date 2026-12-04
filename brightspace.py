@@ -2052,6 +2052,11 @@ def cmd_new_item(args):
     le, _ = s.versions()
     if any(g["Name"].strip().lower() == args.name.strip().lower() for g in grade_items(s, ou)):
         raise Failed(f"a grade item called {args.name!r} already exists")
+    # setup and setup-quiz call this with a namespace of their own, without --text
+    if getattr(args, "text", False):
+        return new_text_item(s, ou, le, args)
+    if not args.like:
+        raise Failed("--like names the item to copy; --text makes a comment-only item instead")
     ref = find_item(s, ou, args.like)
     full = s.api(f"/d2l/api/le/{le}/{ou}/grades/{ref['Id']}")
     payload = clone_item_payload(full, args.name)
@@ -2090,6 +2095,31 @@ def cmd_new_item(args):
     check_landed(checks)
     show_weights(s, ou, "after")
     show_category(s, ou, cat, "after")
+
+
+def new_text_item(s, ou, le, args):
+    """A Text grade item: a comment for each student and no score, so it counts
+    toward nothing. Made for feedback that carries no mark, such as a practice
+    exam's (Artem, 2026-12-03: "an ungraded item ... where we can send
+    feedback"). Outside every category, with no weight; --hidden makes it
+    hidden from students, which student-feedback.py --draft also does and its
+    published run undoes."""
+    if args.points or args.folder or args.weight:
+        raise Failed("a Text item has no points, no weight and no folder")
+    payload = {"Name": args.name, "ShortName": "", "GradeType": "Text",
+               "CategoryId": find_category(s, ou, args.category)["Id"] if args.category else 0,
+               "Description": {"Content": "", "Type": "Text"}, "AssociatedTool": None,
+               "IsHidden": bool(getattr(args, "hidden", False))}
+    print(json.dumps(payload, indent=1))
+    if args.dry_run:
+        print("  --dry-run: nothing sent")
+        return
+    made = s.send("POST", f"/d2l/api/le/{le}/{ou}/grades/", payload)
+    back = s.api(f"/d2l/api/le/{le}/{ou}/grades/{made['Id']}")
+    print(f"\ncreated grade item {back['Name']!r}, id {back['Id']}")
+    check_landed([("name", args.name, back.get("Name")), ("type", "Text", back.get("GradeType")),
+                  ("category", payload["CategoryId"], back.get("CategoryId") or 0),
+                  ("hidden", payload["IsHidden"], bool(back.get("IsHidden")))])
 
 
 # --- a grade item's values -----------------------------------------------------
@@ -5496,7 +5526,10 @@ def main(argv=None):
     x.add_argument("--dry-run", action="store_true", dest="dry_run", help="print the change and stop")
     x = with_course("new-item", cmd_new_item, help="create a grade item, shaped like a named one")
     x.add_argument("name")
-    x.add_argument("--like", required=True, help="the grade item to copy: category, points, scale")
+    x.add_argument("--like", help="the grade item to copy: category, points, scale")
+    x.add_argument("--text", action="store_true",
+                   help="a Text item instead: a comment for each student, no score, counted toward nothing")
+    x.add_argument("--hidden", action="store_true", help="with --text: hidden from students")
     x.add_argument("--points", help="what it is out of, if not the template's")
     x.add_argument("--category", help="a different category, by name or id")
     x.add_argument("--weight", help="its weight; only for an item outside a category, or a category weighted by hand")

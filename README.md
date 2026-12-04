@@ -376,6 +376,7 @@ can be checked the morning of the exam in one command rather than five tabs.
         --open '2026-09-30 00:01' --due '2026-10-06 23:59:59' \
         --link https://example.edu/cmsc-120/assignments/a5-arrays.html
     ./brightspace.py new-item 120 'Assignment 5' --like 'Assignment 4' --folder 'Assignment 5'
+    ./brightspace.py new-item 120 'Practice test' --text --hidden   a comment for each student, no score
     ./brightspace.py setup 120 a6 [--go|--check]
     ./brightspace.py setup-quiz quizzes/q5-pointers/q5-pointers.yml [--go|--check]
     ./brightspace.py setup-quiz --course 120 --name 'Quiz 6' --date 2026-10-12 [--go|--check]
