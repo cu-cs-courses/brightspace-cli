@@ -350,9 +350,12 @@ def same_html(a, b):
     """Whether two pieces of HTML are the same. The quiz editor keeps the text
     and the tags and rewrites the rest: <br /> comes back <br>, & as &amp;,
     font-family:monospace; as font-family: monospace;, a link with
-    rel="noopener", and a newline between blocks (2026-11-25)."""
+    rel="noopener", and a newline between blocks (2026-11-25). The
+    Announcements tool keeps an apostrophe as &#39;, the same character
+    (2026-12-04, "Wednesday's")."""
     def norm(t):
-        t = re.sub(r"\s*/>", ">", re.sub(r">\s+<", "><", (t or "").replace("\n", " ").replace("&amp;", "&")))
+        t = (t or "").replace("&#39;", "'").replace("&#x27;", "'")
+        t = re.sub(r"\s*/>", ">", re.sub(r">\s+<", "><", t.replace("\n", " ").replace("&amp;", "&")))
         t = re.sub(r'\s+rel="noopener(?: noreferrer)?"', "", t)
         return re.sub(r'style="([^"]*)"', lambda m: 'style="' + re.sub(r"\s*([:;])\s*", r"\1", m[1]).strip() + '"',
                       t).strip()
