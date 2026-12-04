@@ -1558,7 +1558,8 @@ def verb_attachments(a):
 
 # Add Existing's dialog draws its rows in closed shadow roots, so a box is found
 # through the DOM domain and its row read from the box itself: the row of a
-# question reads "<title> <type> <n> points", a section's "<name> Section".
+# question reads "<title> <type> <n> points", or "<title> Also in: <quiz>" for
+# one already in a quiz, and a section's "<name> Section".
 BOX_ROW = """function () {
   let r = this;
   for (let i = 0; i < 8 && r; i++) {
@@ -1637,7 +1638,10 @@ def verb_add(a):
         rows = [x for x in dialog_boxes(b) if x["id"].startswith("questionId_")]
         want = {}
         for t in titles:
-            hit = [x["id"] for x in rows if re.fullmatch(re.escape(t) + rf" ({TYPES}) [\d.]+ points?", x["row"])]
+            # A question already in another quiz reads "<title> Also in: <quiz>", with
+            # no type or points (2026-12-04, the make-up's question for a second sitting).
+            hit = [x["id"] for x in rows
+                   if re.fullmatch(re.escape(t) + rf"( ({TYPES}) [\d.]+ points?)?( Also in: .+)?", x["row"])]
             if len(hit) != 1:
                 sys.exit(f"{len(hit)} questions titled {t!r} in section {a.section!r}; nothing added")
             want[t] = hit[0]
