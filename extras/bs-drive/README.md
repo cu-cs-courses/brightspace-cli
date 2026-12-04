@@ -63,6 +63,23 @@ aside. `--json` prints both as the editor holds them, and writes nothing:
 `setup-quiz --check` reads them that way, since the API's read puts the
 caller's own id where `{OrgDefinedId}` is.
 
+**`announce`** posts a course announcement through the Announcements tool's
+own form, which the API cannot (every documented shape of a new one is refused
+on this instance): `--title`, the content from `--body FILE`, Markdown with
+headings, bullet lists, emphasis, code and links, or an `.html` file, or
+`--body-html`; `--start` and `--end` in local time, the headline appearing at
+the start and going at the end; `--draft` saves it unpublished. It refuses a
+title already in the course, so a second run posts nothing twice, and a
+student's name. The form is `headlineId`, the `news_content` editor (filled as
+the header's is), and two `d2l-input-date-time` fields, `startDate` and
+`endDate`, the second behind the `hasEndDateId` box, set by value and a change
+event. The readback is the API's for the headline, the body and the dates, and
+the list's own status column for the rest: the API's `IsPublished` is false for
+a draft and for one published to appear later alike, which the list calls
+*Draft* and *Scheduled* (2026-12-04).
+
+    bs-drive.py announce 120 --title 'Class 28, Opening Journal' --body opener.md --start '2026-12-07 14:00' --go
+
 **`visible`** flips the switch at the foot of the editor and saves; `--hidden`
 hides. `brightspace.py` cannot: the switch is not in the quiz object.
 

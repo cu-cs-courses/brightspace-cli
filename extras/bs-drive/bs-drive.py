@@ -5,6 +5,7 @@ session brightspace.py keeps, one verb per setting. Each verb opens the quiz's
 editor, prints what is there, and with --go changes it and reads it back from
 a fresh load; without --go nothing is written.
 
+    bs-drive.py announce COURSE --title T --body FILE [--start '2026-12-07 14:00'] [--end ...] [--draft] [--go]
     bs-drive.py header   COURSE QUIZ [--header FILE | --header-html HTML] [--footer FILE | --footer-html HTML] [--json] [--go]
     bs-drive.py visible  COURSE QUIZ [--hidden] [--go]
     bs-drive.py lockdown COURSE QUIZ --domains 'a.org, b.edu' [--off] [--[no-]monitor] [--monitor-mode MODE] [--[no-]second-camera] [--[no-]proctored-lab] [--lockdown-password PW]
@@ -23,7 +24,7 @@ websocket-client (nix-shell -p chromium python3Packages.websocket-client).
 The README beside this file says what each page looks like underneath and
 what was learned driving it.
 """
-import argparse, base64, configparser, importlib.util, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, urllib.request
+import argparse, base64, configparser, datetime as dt, importlib.util, json, os, pathlib, re, shutil, subprocess, sys, tempfile, time, urllib.request
 
 try:
     import websocket
@@ -422,6 +423,147 @@ def verb_header(a):
 
 def read_visible(p):
     return p.b.eval("(() => { const e = deep('d2l-switch-visibility, d2l-switch'); return e ? e.on : null; })()")
+
+
+NEWS = "https://{host}/d2l/lms/news/main.d2l?ou={ou}"
+
+
+def announcement_html(md):
+    """An announcement's Markdown as HTML: headings and bullet lists here, the
+    rest (paragraphs, emphasis, code, links, fenced programs) as a quiz's text."""
+    yq = yaml_quiz()
+    out, chunk, items, fenced = [], [], [], False
+    def flush():
+        text = "\n".join(chunk).strip("\n")
+        if text.strip():
+            out.append(yq.md_html(text, "the announcement"))
+        chunk.clear()
+    def flush_items():
+        if items:
+            out.append("<ul>" + "".join(f"<li>{yq.inline(x)}</li>" for x in items) + "</ul>")
+            items.clear()
+    for line in md.strip("\n").split("\n"):
+        if re.match(r"\s*(```|~~~)", line):
+            fenced = not fenced
+        heading = None if fenced else re.fullmatch(r"(#{1,6})\s+(.*\S)\s*", line)
+        item = None if fenced else re.fullmatch(r"\s*[-*]\s+(.*\S)\s*", line)
+        if heading:
+            flush(); flush_items()
+            n = len(heading.group(1))
+            out.append(f"<h{n}>{yq.inline(heading.group(2))}</h{n}>")
+        elif item and (items or not "".join(chunk).strip() or not chunk[-1].strip()):
+            flush(); items.append(item.group(1))
+        else:
+            flush_items(); chunk.append(line)
+    flush(); flush_items()
+    return "".join(out)
+
+
+def news_items(s, ou):
+    le, _ = s.versions()
+    return s.api(f"/d2l/api/le/{le}/{ou}/news/") or []
+
+
+def verb_announce(a):
+    """A course announcement, through the Announcements tool's own form: the API
+    refuses every documented shape of a new one on this instance. Its headline,
+    its content (Markdown, or HTML), when it appears, and when it goes, if ever;
+    published, or a draft. Read back through the API, which reads them well."""
+    ou = org_unit(a.course)
+    bp = brightspace_module()
+    s = bp.open_session(argparse.Namespace(base_url=None, course=None))
+    if (a.body is None) == (a.body_html is None):
+        sys.exit("one of --body FILE (Markdown, or .html) and --body-html HTML")
+    if a.body is not None:
+        text = pathlib.Path(a.body).read_text(encoding="utf-8")
+        html = text.strip() if a.body.endswith((".html", ".htm")) else announcement_html(text)
+    else:
+        html = a.body_html.strip()
+    try:
+        start = bp.local_to_utc(a.start) if a.start else None
+        end = bp.local_to_utc(a.end) if a.end else None
+    except bp.Failed as e:
+        sys.exit(str(e))
+    if start and end and end <= start:
+        sys.exit(f"--end {a.end} is not after --start {a.start}")
+    try:
+        bp.refuse_student_names(s, ou, f"the announcement {a.title!r}", a.title, html)
+    except bp.Failed as e:
+        sys.exit(str(e))
+    before = news_items(s, ou)
+    if any((n.get("Title") or "").strip() == a.title.strip() for n in before):
+        sys.exit(f"an announcement titled {a.title!r} is already there; nothing posted")
+    print(f"{a.title!r} in {ou}: " + ("a draft" if a.draft else "published") + ", appearing "
+          + (a.start if a.start else "now") + (f", gone {a.end}" if a.end else "") + f"; {len(html)} chars of HTML:")
+    print("  " + html)
+    if not a.go:
+        print("nothing posted; add --go"); return
+    when = lambda t: dt.datetime.fromisoformat(t).strftime("%Y-%m-%dT%H:%M:00.000")
+    b = Browser(1400, 2200); b.cookies(session_cookies())
+    p = Page(b)
+    try:
+        b.goto(NEWS.format(host=HOST, ou=ou), settle=6)
+        p.click("button, d2l-button, d2l-button-subtle", "New Announcement", settle=8)
+        if "newedit" not in (b.eval("location.href") or ""):
+            sys.exit("the New Announcement form did not open; nothing posted")
+        r = p.js("""(() => { const e = deepAll('input').find(e => e.id === 'headlineId'); if (!e) return null;
+                    e.scrollIntoView({block: 'center'}); e.value = ''; e.focus(); return rectOf(e); })()""")
+        if not r:
+            sys.exit("no Headline on the form; nothing posted")
+        b.click_xy(r["x"], r["y"]); b.insert(a.title); time.sleep(0.5)
+        # The content is TinyMCE inside a d2l-htmleditor, as the quiz header's is.
+        filled = p.js(f"""(() => {{ const html = {json.dumps(html)};
+          const ed = deepAll('d2l-htmleditor').find(e => e.id === 'news_content' || e.getAttribute('label') === 'Content');
+          if (!ed) return false;
+          const inst = (window.tinymce ? window.tinymce.get() : []).find(t => (ed.shadowRoot && ed.shadowRoot.contains(t.getElement())) || ed.contains(t.getElement()));
+          if (inst) {{ inst.setContent(html); inst.fire('change'); inst.fire('input'); }}
+          ed.html = html;
+          ed.dispatchEvent(new CustomEvent('d2l-htmleditor-update', {{bubbles: true, composed: true, detail: {{html}}}}));
+          return true; }})()""")
+        if not filled:
+            sys.exit("no Content editor on the form; nothing posted")
+        for which, value in (("startDate", a.start), ("endDate", a.end)):
+            if which == "endDate":
+                box = p.js("(() => { const e = deepAll('input').find(e => e.id === 'hasEndDateId'); return e ? [e.checked, rectOf(e)] : null; })()")
+                if box and box[0] != bool(value):
+                    b.click_xy(box[1]["x"], box[1]["y"]); time.sleep(1)
+            if not value:
+                continue
+            ok = p.js(f"""(() => {{ const e = deepAll('d2l-input-date-time').find(e => e.id === {json.dumps(which)}); if (!e) return false;
+                         e.value = {json.dumps(when(value))};
+                         for (const t of ['change', 'input']) e.dispatchEvent(new CustomEvent(t, {{bubbles: true, composed: true}}));
+                         return e.value; }})()""")
+            if not ok or not str(ok).startswith(when(value)[:16]):
+                sys.exit(f"the {which} field reads {ok!r}, not {when(value)}; nothing posted")
+        time.sleep(1)
+        p.click("button, d2l-button", "Save as Draft" if a.draft else "Publish", settle=8)
+        # The API's IsPublished is false for a draft and for one published to
+        # appear later alike; the list says which: Draft, Scheduled, Published.
+        b.goto(NEWS.format(host=HOST, ou=ou), settle=6)
+        status = p.js(f"""(() => {{ const r = deepAll('tr').find(e => (e.innerText || '').includes({json.dumps(a.title)}));
+                         const t = r ? (r.innerText || '').replace(/\\s+/g, ' ') : '';
+                         return (t.match(/\\b(Draft|Scheduled|Published|Expired)\\s*$/) || [null, ''])[1]; }})()""")
+    finally:
+        b.close()
+    new = [n for n in news_items(s, ou) if n.get("Id") not in {x.get("Id") for x in before}]
+    if len(new) != 1:
+        sys.exit(f"{len(new)} new announcements arrived, not one: " + ", ".join(repr(n.get("Title")) for n in new))
+    n = new[0]
+    later = bool(start) and start > dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+    got = {"title": n.get("Title"), "status": status,
+           "start": (n.get("StartDate") or "")[:16], "end": (n.get("EndDate") or "")[:16] or None,
+           "body": same_html(html, ((n.get("Body") or {}).get("Html") or ""))}
+    want = {"title": a.title, "status": "Draft" if a.draft else "Scheduled" if later else "Published",
+            "start": (start or got["start"])[:16],
+            "end": end[:16] if end else None, "body": True}
+    bad = [k for k in want if got[k] != want[k]]
+    print(f"checked on the server: announcement {n.get('Id')}, {got['title']!r}, "
+          + (got["status"] or "of no status").lower() + f", appearing {bp.local(n.get('StartDate'))}"
+          + (f", gone {bp.local(n.get('EndDate'))}" if n.get("EndDate") else "")
+          + ("" if not bad else "; DIFFERS in " + ", ".join(bad)))
+    if bad:
+        print("  held:", (n.get("Body") or {}).get("Html"))
+        sys.exit(1)
 
 
 def verb_visible(a):
@@ -1549,6 +1691,16 @@ def main():
     s.add_argument("--footer-html", dest="footer_html", metavar="HTML", help="the footer as HTML; '' empties it")
     s.add_argument("--json", action="store_true", help="print both as the editor holds them, and write nothing")
     s.set_defaults(fn=verb_header)
+    s = sub.add_parser("announce", help="post an announcement, published at --start or as a draft")
+    s.add_argument("course", help="a label from courses.ini, or an org unit id")
+    s.add_argument("--title", required=True, help="the headline")
+    s.add_argument("--body", metavar="FILE", help="the content: Markdown (headings, lists, **bold**, `code`), or an .html file")
+    s.add_argument("--body-html", dest="body_html", metavar="HTML", help="the content as HTML")
+    s.add_argument("--start", metavar="'2026-12-07 14:00'", help="when it appears, local time; now without it")
+    s.add_argument("--end", metavar="'2026-12-08 14:00'", help="when it goes; never without it")
+    s.add_argument("--draft", action="store_true", help="save it as a draft, not published")
+    s.add_argument("--go", action="store_true", help="post it; without this, only show it")
+    s.set_defaults(fn=verb_announce)
     s = sub.add_parser("visible", help="the visibility switch at the foot of the editor"); common(s)
     s.add_argument("--hidden", action="store_true", help="hide it (the default makes it visible)"); s.set_defaults(fn=verb_visible)
     s = sub.add_parser("lockdown", help="require LockDown Browser, with its allowed domains"); common(s)

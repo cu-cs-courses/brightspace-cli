@@ -756,11 +756,13 @@ types, and says when the template had some; `set-folder` refuses a folder that
 has them, as it refuses one with an attachment, rather than risk lifting the
 restriction. Either is a click in the web page.
 
-*Announcements* cannot be posted on Commonwealth's instance. Creating one is
-refused with 400 *Invalid Parameters* in every shape the documentation allows:
-JSON and multipart/mixed, the body as `RichTextInput` and as `RichText`, every
-documented field, published and draft, LE 1.50 to 1.99, with cookies and with a
-minted bearer token. `announcements` reads them, which works.
+*Announcements* cannot be posted through the API on Commonwealth's instance.
+Creating one is refused with 400 *Invalid Parameters* in every shape the
+documentation allows: JSON and multipart/mixed, the body as `RichTextInput` and
+as `RichText`, every documented field, published and draft, LE 1.50 to 1.99,
+with cookies and with a minted bearer token. `announcements` reads them, which
+works, and [`bs-drive.py announce`](extras/bs-drive/README.md) posts one through
+the Announcements tool's own form, at the time it is to appear.
 
 *Per-question quiz results.* `quizzes` gives the attempt counts, which is the
 denominator the Statistics page does not print.
