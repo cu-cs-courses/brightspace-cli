@@ -2351,6 +2351,42 @@ def attempts_of(q):
     return "unlimited" if a.get("IsUnlimited") else str(a.get("NumberOfAttemptsAllowed"))
 
 
+def own_org_id(s, ou):
+    """The logged-in user's Org Defined ID, read off the course's classlist,
+    where an instructor is listed too; the users route answers 403."""
+    le, _ = s.versions()
+    me = str(whoami(s).get("Identifier"))
+    return next((u.get("OrgDefinedId") for u in s.api(f"/d2l/api/le/{le}/{ou}/classlist/")
+                 if str(u.get("Identifier")) == me), None)
+
+
+class PersonalText(Failed):
+    """A quiz whose text holds a per-student replace string, which a write through
+    the API would turn into the writer's own value for every student."""
+
+
+def refuse_personal_text(s, ou, q):
+    """Refuse to write back a quiz whose instructions, description, header or
+    footer reads back with the caller's own Org Defined ID in it.
+
+    The API's read of a quiz puts the reader's own value where the text says
+    {OrgDefinedId}, and a write sends what it is given, so a quiz written back
+    whole -- set-quiz, copy-quiz's grade item, show_quiz -- stores the
+    instructor's id in every student's seat link. 120's E3 make-up, its second
+    sitting: set-quiz moved its dates on 2026-12-02, and on 12/3 the one
+    student who sat it was sent to the instructor's seat. The quiz editor holds
+    the text as written; change such a quiz there, or with bs-drive.py."""
+    mine = own_org_id(s, ou)
+    if not mine:
+        return
+    hit = [k for k in ("Instructions", "Description", "Header", "Footer") if mine in json.dumps(q.get(k) or {})]
+    if hit:
+        raise PersonalText(
+            f"{q.get('Name')!r}: its {' and '.join(k.lower() for k in hit)} reads back with your own id, "
+            "where students get {OrgDefinedId}: written back through the API, every student would get "
+            "your id, your seat. Change this quiz in the quiz editor, or with bs-drive.py.")
+
+
 def quiz_update_payload(q):
     """A quiz as the API returns it, reshaped into what its PUT accepts.
 
@@ -2378,6 +2414,7 @@ def cmd_set_quiz(args):
     s, ou, _ = course(args)
     le, _ = s.versions()
     before = quiz_detail(s, ou, args.quiz)
+    refuse_personal_text(s, ou, before)
     payload = quiz_update_payload(before)
     changed = {}
     if args.name is not None:
@@ -3097,6 +3134,104 @@ def views_yaml(primary, additional):
     return "\n".join(lines)
 
 
+# --- bonus questions -----------------------------------------------------------
+# A bonus question's points are left out of what the quiz is out of, so a
+# student who has it right scores past the total. It is a property of the
+# question in the quiz, not in the Question Library, so the import's CSV has no
+# row for it, and Valence's quiz questions carry it as Bonus but are read-only.
+# The quiz editor sets it through the activities API: the quiz's question
+# collection offers toggle-bonus, a POST whose actionStates is base64 of
+# "actionId=<the editor's constant>|actionType=Bonus|associatedItems=<ids>",
+# the ids being the questions' QuestionIds. It flips each one named, so only
+# those that differ are sent. Read off the editor's own script
+# (d2l-activity-quiz-editor.js, bsi 2026.11.304) and tried in the 120
+# Devshell, 2026-12-04: it lands at once, with no working copy to save, and
+# Valence reads the flip back.
+BONUS_ACTION_ID = "f8517ebb-2162-45f5-b7b0-379ce36d77a3"
+
+
+def question_collection(s, ou, qid):
+    """The quiz's question collection in the activities API, as (a client with
+    its token, the collection), found by following links from the quiz."""
+    qv = QuizViews(s, ou, qid)
+    quiz_url = qv.collection.rsplit("/submissionviews", 1)[0]
+    def link(entity, rel):
+        hit = next((l["href"] for l in entity.get("links") or [] if rel in (l.get("rel") or [])), None)
+        if not hit:
+            raise Failed(f"the activities API gives no {rel.rsplit('/', 1)[-1]} link for this quiz")
+        return hit
+    usage = qv.call("GET", link(qv.call("GET", quiz_url), "https://activities.api.brightspace.com/rels/activity-usage"))
+    href = link(usage, "https://activities.api.brightspace.com/rels/activity-collection")
+    return qv, href
+
+
+def bonus_questions(s, ou, qid, want):
+    """Make the questions named in want, {title: whether it is a bonus}, so in
+    the quiz, and read them back. True when every one is as wanted."""
+    le = s.versions()[0]
+    held = quiz_questions(s, ou, qid)
+    by_name = {}
+    for x in held:
+        by_name.setdefault(x.get("Name"), []).append(x)
+    missing = [t for t in want if t not in by_name]
+    twice = [t for t in want if len(by_name.get(t, [])) > 1]
+    if missing or twice:
+        raise Failed("; ".join(([f"not in the quiz: {', '.join(missing)}"] if missing else [])
+                               + ([f"in the quiz more than once: {', '.join(twice)}"] if twice else [])))
+    flip = [by_name[t][0]["QuestionId"] for t, on in want.items() if bool(by_name[t][0].get("Bonus")) != on]
+    if flip:
+        qv, href = question_collection(s, ou, qid)
+        if not QuizViews.find(qv.call("GET", href), "toggle-bonus"):
+            raise Failed("the quiz's question collection offers no toggle-bonus: "
+                         "a quiz with attempts may not let its questions change")
+        state = f"actionId={BONUS_ACTION_ID}|actionType=Bonus|associatedItems={','.join(map(str, flip))}"
+        qv.call("POST", href, {"actionStates": base64.b64encode(state.encode()).decode()})
+    got = {x.get("Name"): bool(x.get("Bonus")) for x in quiz_questions(s, ou, qid)}
+    off = [t for t, on in want.items() if got.get(t) != on]
+    n = sum(want.values())
+    print(f"checked on the server: {n} bonus question{'s' if n != 1 else ''}"
+          + (f", {len(flip)} changed" if flip else ", as they were")
+          + (f"; NOT AS THE FILE SAYS: {'; '.join(off)}" if off else ""))
+    return not off
+
+
+def cmd_bonus(args):
+    """A quiz's bonus questions: listed, or set from a quiz file's bonus: keys.
+
+    A question that says bonus: true is made one, and every other question in
+    the file is made not one; questions in the quiz that the file does not name
+    are left as they are. Without --go it prints what it would change."""
+    s, ou, _ = course(args)
+    q = quiz_detail(s, ou, args.quiz)
+    held = quiz_questions(s, ou, q["QuizId"])
+    if not args.file:
+        print(f"{q['Name']} (id {q['QuizId']}):")
+        for x in held:
+            print(f"  {'bonus' if x.get('Bonus') else '     '}  {x.get('Points', 0):g}  {x.get('Name')}")
+        total = sum(x.get("Points") or 0 for x in held if not x.get("Bonus"))
+        extra = sum(x.get("Points") or 0 for x in held if x.get("Bonus"))
+        print(f"out of {total:g}" + (f", and {extra:g} in bonus" if extra else ""))
+        return
+    fmt = quiz_format()
+    path = pathlib.Path(args.file).expanduser()
+    try:
+        want = {t: on for _, t, on in fmt.bonuses(fmt.load(path.read_text(encoding="utf-8")), str(path)) if t}
+    except OSError as e:
+        raise Failed(f"{path}: {e.strerror or e}")
+    except (fmt.Failed, fmt.yaml.YAMLError) as e:
+        raise Failed(f"{path}: {e}")
+    have = {x.get("Name"): bool(x.get("Bonus")) for x in held}
+    change = [f"{t}: {'bonus' if on else 'not bonus'}" for t, on in want.items() if t in have and have[t] != on]
+    print(f"{q['Name']!r} (id {q['QuizId']}): {sum(want.values())} bonus in {args.file}"
+          + ("; " + "; ".join(change) if change else "; nothing to change"))
+    if not args.go:
+        if change:
+            print("  nothing sent; --go sets them")
+        return
+    if not bonus_questions(s, ou, q["QuizId"], want):
+        sys.exit(1)
+
+
 def cmd_views(args):
     """A quiz's submission views: printed as the YAML a quiz file holds, or
     written from one, primary_view: and additional_views: from its brightspace: block."""
@@ -3230,6 +3365,7 @@ def cmd_copy_quiz(args):
                 item = s.api(f"/d2l/api/le/{le}/{dest.ou}/grades/{made['Id']}")
                 print(f"  made grade item {item['Name']!r}, id {item['Id']}, shaped like {like['Name']!r}")
             if item:
+                refuse_personal_text(s, dest.ou, quiz_detail(s, dest.ou, str(qid)))
                 payload = quiz_update_payload(quiz_detail(s, dest.ou, str(qid)))
                 payload |= {"GradeItemId": item["Id"], "AutoExportToGrades": True}
                 s.send("PUT", f"/d2l/api/le/{le}/{dest.ou}/quizzes/{qid}", payload)
@@ -3977,6 +4113,7 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
             msa = fmt.msa_by_hand(data, str(path))
             shuffle = fmt.shuffled(data, str(path))
             attach = fmt.attached(data, str(path))
+            bonus = fmt.bonuses(data, str(path))
         except fmt.Failed as e:
             raise Failed(str(e))
         block = data.get("brightspace") or {}
@@ -4138,12 +4275,16 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
             except fmt.Failed as e:
                 raise Failed(str(e))
     plan |= {"path": path, "questions": None, "csv_state": None, "msa": [], "shuffle": [], "attach": [],
-             "csv_text": csv_text}
+             "bonus": [], "bonus_worth": 0, "csv_text": csv_text}
     if path:
         csv_path = path.with_suffix(".csv")
         have = csv_path.read_bytes().decode("utf-8") if csv_path.exists() else None
+        # A bonus question's points are not in what the quiz is out of.
+        on = {n for n, _, b in bonus if b}
+        points = [(n in on, float(q.get("points", fmt.POINTS))) for n, q in enumerate(data["questions"], 1)]
         plan |= {"csv": csv_path, "questions": len(data["questions"]), "msa": msa, "shuffle": shuffle, "attach": attach,
-                 "worth": sum(float(q.get("points", fmt.POINTS)) for q in data["questions"]),
+                 "bonus": bonus, "worth": sum(x for b, x in points if not b),
+                 "bonus_worth": sum(x for b, x in points if b),
                  "csv_state": None if have is None else "current" if have == csv_text else "stale"}
     return plan
 
@@ -4157,6 +4298,8 @@ def quiz_summary(plan, template=None):
     where = (f"made in {shell}, then copied into {', '.join(plan['sections'])}" if shell
              else f"in {plan['course']}")
     has = (f"{plan['questions']} questions from {plan['path'].name}, worth {plan['worth']:g}"
+           + (f", and {sum(b for _, _, b in plan['bonus'])} bonus worth {plan['bonus_worth']:g} more"
+              if plan["bonus_worth"] or any(b for _, _, b in plan["bonus"]) else "")
            if plan["path"] else "its questions written in Brightspace")
     when = (f"opens {plan.get('start', 'with no start date')}, closes {plan.get('end', 'with no end date')}; "
             + ", ".join(x for x in (("no time limit" if no_limit(plan.get("minutes")) else nums("minutes", "minute"))
@@ -4246,6 +4389,11 @@ def quiz_remainder(plan, template, shown, done=()):
             steps.append("Question Library -> each of these -> Allow learners to insert images and add "
                          "attachments, which the CSV cannot carry:\n" + "\n".join("    " + t for t in on))
         steps.append(f"{plan['name']} -> Add Existing -> the {plan['questions']} questions it imported.")
+        on = [t or f"question {n}" for n, t, b in plan["bonus"] if b]
+        if on:
+            steps.append(f"Bonus questions, which the CSV cannot carry, once they are in the quiz:\n"
+                         f"    brightspace.py bonus {plan['course']} {shell_quote(plan['name'])} {shown} --go\n"
+                         "    or in the quiz: tick each of these -> Bonus:\n" + "\n".join("    " + t for t in on))
     else:
         steps = [f"Its questions: {plan['name']} -> Add/Edit Questions, written there or imported\n"
                  "    into the Question Library and added with Add Existing."]
@@ -4380,6 +4528,17 @@ def check_quiz(s, ou, plan, by_hand=False):
             row("attachments allowed", f"{sum(on for _, _, on in plan['attach'])} of {len(plan['attach'])}",
                 (f"{sum(by_name[t] for t, _ in mine)} of {len(mine)}" if mine else "(none in the quiz yet)")
                 + (": " + "; ".join(off) if off else ""), not off)
+        if any(b for _, _, b in plan["bonus"]):
+            # Valence's Bonus, read-only there: set by the editor's toggle, as bonus_questions does.
+            by_name = {x.get("Name"): bool(x.get("Bonus")) for x in held}
+            mine = [(t, on) for _, t, on in plan["bonus"] if t in by_name]
+            off = [f"{t} {'bonus' if by_name[t] else 'not bonus'}" for t, on in mine if by_name[t] != on]
+            row("bonus questions", str(sum(on for _, _, on in plan["bonus"])),
+                (str(sum(by_name[t] for t, _ in mine)) if mine else "(none in the quiz yet)")
+                + (": " + "; ".join(off) if off else ""), not off)
+            if item:
+                # Without Can Exceed the gradebook will not hold a score past the item's maximum.
+                row("grade item can exceed", "yes", yes_no(item.get("CanExceedMaxPoints")))
         if "description" in plan:
             want, got = text_pair(plan["description_html"], text_of((q.get("Description") or {}).get("Text")))
             cut = lambda t: t if len(t) <= 32 else t[:31] + "…"
@@ -4656,11 +4815,18 @@ def drive_steps(plan, ou):
 
 
 def show_quiz(s, ou, quiz_id):
-    """Make a quiz visible to students, through the API, and read it back."""
+    """Make a quiz visible to students, through the API, and read it back; a
+    quiz whose header holds a seat link per student is shown in the editor,
+    with bs-drive.py's visible, since the API would store the caller's id."""
     le, _ = s.versions()
     before = quiz_detail(s, ou, str(quiz_id))
     if before.get("IsActive"):
         return True
+    try:
+        refuse_personal_text(s, ou, before)
+    except PersonalText as e:
+        print(f"\n{e}\nShowing it in the quiz editor instead.")
+        return drive(s, "visible", str(ou), before.get("Name") or str(quiz_id), "--go")
     s.send("PUT", f"/d2l/api/le/{le}/{ou}/quizzes/{quiz_id}", quiz_update_payload(before) | {"IsActive": True})
     after = quiz_detail(s, ou, str(quiz_id))
     kept = [k for k in ("StartDate", "EndDate", "DueDate", "GradeItemId", "SubmissionTimeLimit", "AttemptsAllowed")
@@ -4802,6 +4968,8 @@ def cmd_setup_quiz(args):
         print("\nThen, with --go, bs-drive takes the steps the API has no route for:")
         for _, argv in steps:
             print(f"    bs-drive.py {shown_argv(argv)}")
+        if any(on for _, _, on in plan["bonus"]):
+            print("    and its bonus questions set, through the activities API, once they are in the quiz")
         if as_flag(plan.get("visible")) and plan["path"]:
             print("    and the quiz is made visible, through the API, once its questions are in")
         done = {key for key, _ in steps} | ({"visible"} if as_flag(plan.get("visible")) and plan["path"] else set())
@@ -4816,9 +4984,22 @@ def cmd_setup_quiz(args):
                 failed = argv[0]
                 break
             done.add(key)
+        if not failed and "questions" in done and made and any(on for _, _, on in plan["bonus"]):
+            # Through the activities API, once Add Existing has put the questions in the quiz.
+            print("\nbonus questions, through the activities API:")
+            try:
+                if not bonus_questions(s, ou, made["QuizId"], {t: on for _, t, on in plan["bonus"] if t}):
+                    failed = "bonus"
+            except Failed as e:
+                print(f"  {e}")
+                failed = "bonus"
+            if failed:
+                print(f"  brightspace.py bonus {plan['course']} {shell_quote(plan['name'])} "
+                      f"{shell_quote(args.file)} --go sets them again")
         if failed:
-            done.discard("questions" if failed in ("import", "blanks", "shuffle", "add") else failed)
-            print(f"\nbs-drive stopped at {failed}; what it did before that is in place and read back.")
+            done.discard("questions" if failed in ("import", "blanks", "shuffle", "add", "bonus") else failed)
+            print(f"\n{'bs-drive' if failed != 'bonus' else 'setup-quiz'} stopped at {failed}; "
+                  "what it did before that is in place and read back.")
         elif as_flag(plan.get("visible")) and plan["path"] and made:
             if show_quiz(s, ou, made["QuizId"]):
                 done.add("visible")
@@ -5471,6 +5652,11 @@ def main(argv=None):
     with_course("quizzes", cmd_quizzes, help="each quiz with its attempt counts")
     with_course("quiz", cmd_quiz, help="one quiz's settings: IP restriction, password, dates, attempts").add_argument(
         "quiz", help="the quiz's name (or enough of it), or its id")
+    x = with_course("bonus", cmd_bonus, description=cmd_bonus.__doc__,
+                    help="a quiz's bonus questions; with a quiz file and --go, set from its bonus: keys")
+    x.add_argument("quiz", help="the quiz's name (or enough of it), or its id")
+    x.add_argument("file", nargs="?", help="a quiz file whose questions say bonus: true")
+    x.add_argument("--go", action="store_true", help="set them; without it, the plan is printed")
     x = with_course("views", cmd_views, description=cmd_views.__doc__,
                     help="a quiz's submission views, as YAML; with a quiz file and --go, written from it")
     x.add_argument("quiz", help="the quiz's name (or enough of it), or its id")
