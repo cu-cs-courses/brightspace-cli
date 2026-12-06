@@ -483,13 +483,16 @@ guards, *Quiz 9- Requires Respondus LockDown Browser*, and with Monitor
 *Quiz 9 - Requires Respondus LockDown Browser + Webcam*, and `setup-quiz` and
 `--check` find it under any of its names.
 
-**`--shell` makes it in an empty shell instead**, the first of two steps for a
-course taught as several sections, whose defaults name them. Its settings come
-from the first section's quiz numbered before it, since the shell has none;
+**`--shell` makes it somewhere else, to be copied on from there**: any course
+or dev shell of yours, students or not, since no dev shell is tied to a course
+(2026-12-06). It is the first of two steps for a course taught as several
+sections, whose defaults name them, and the way to try a quiz in a dev shell
+before it goes to a course. Its settings come from the course's quiz numbered
+before it (the first section's, for sections), since the shell may have none;
 its quiz category stays behind, being that course's. It refuses a shell that
-holds any quiz, or has students, and makes no grade item there: each copy gets
-its section's in the second step. Between the two, its questions go into the
-shell by hand, and the run ends by printing the second step:
+holds any quiz, since the copy takes every quiz there, and makes no grade item
+in it: each copy gets one where it lands, in the second step. Between the two,
+its questions go in, and the run ends by printing the second step:
 
     ./brightspace.py copy-quiz 115-shell --to 115-01 115-02 115-03 --item-like previous --go --clear
 
@@ -606,13 +609,14 @@ sends no reminder, and `folders` marks it in one small word. A9 is why. The
 three courses now make every folder visible from the start, and the start
 date keeps students out until the assignment goes out.
 
-**`copy-quiz` puts one quiz into several sections,** for a course taught as
-one Brightspace course per section. The API copies a whole tool, never one
-item: asked for quizzes, it copies every quiz in the course it copies from. So
-the quiz is made in a *shell* — a course of your own with no students, such
-as a sandbox, given a label in the courses file like any course — which holds
-that quiz and nothing else, and it is copied from there into every section,
-the first one included:
+**`copy-quiz` puts one quiz into several courses,** from any course or dev
+shell of yours into any others: a course taught as one Brightspace course per
+section, a quiz tried in a dev shell and then put in the course, or a course's
+quiz into a dev shell. The API copies a whole tool, never one item: asked for
+quizzes, it copies every quiz in the course it copies from. So the source,
+called the *shell* here whatever it is, holds that quiz and nothing else,
+students or not (their attempts never copy), and it is copied from there into
+every course named:
 
     ./brightspace.py copy-quiz 115-shell --to 115-01 115-02 115-03 --item-like 'Quiz 2'
     ./brightspace.py copy-quiz 115-shell --to 115-01 115-02 115-03 --item-like 'Quiz 2' --go --clear
@@ -633,10 +637,10 @@ is then compared with the shell's, so a setting the verb has no flag for, if it
 differs, is named in the copy's checks rather than lost; live proctoring's
 fields count only where the shell uses it, and Monitor's only where it
 requires it. Without a browser it says each copy's are to be set by hand. It stops before
-copying anything if the shell has students or holds any number of quizzes but
-one, or if a section already has a quiz of that name, and it deletes nothing:
-with `--clear`, the shell's quiz goes once every section has its copy, which
-leaves the shell ready for the next. Dates are copied as they are, so sections
+copying anything if the shell holds any number of quizzes but one, or if a
+course named already has a quiz of that name, and it deletes nothing: with
+`--clear`, the shell's quiz goes once every course has its copy, unless it has
+attempts, which leaves the shell ready for the next. Dates are copied as they are, so sections
 that meet on different days set their own in the web page. Measured on three
 sandboxes on 2026-10-04: a few seconds a section, and attempts never copied.
 
@@ -713,7 +717,7 @@ with start and end as times of day:
 | `like` | The quiz its settings come from; `previous`, the one numbered before it, when left out. |
 | `start`, `end` | The times it opens and closes, on the quiz's date. |
 | `minutes`, `attempts`, `ip`, `password`, `points`, `grade_item`, `description`, `header`, `footer`, `shuffle_questions`, `paging`, `auto_publish`, `primary_view`, `additional_views` | As in a quiz's block, the three texts in Markdown and the two views as blocks; an additional view's `from:` may be a time of day, put on each quiz's date. |
-| `shell` | Where its quizzes are made, to be copied into the sections. |
+| `shell` | Where its quizzes are made by default, to be copied on: any course or dev shell. |
 | `sections` | For a course taught as several: the labels of its sections, the first of which its settings come from. |
 | `item_like` | The grade item each section's copy is shaped like, where the section has none of the quiz's name; `previous` by default. |
 
@@ -800,8 +804,8 @@ the name is refused, as the command refuses it.
 
 **Quizzes** has three parts:
 
-1. **Make a quiz**, `setup-quiz`: in its course, or in an empty shell, to be
-   copied into the course's sections afterwards. A field left empty is the
+1. **Make a quiz**, `setup-quiz`: in its course, or in any other course or
+   dev shell holding no other quiz, to be copied on from there. A field left empty is the
    course's default, shown greyed in it. A quiz's YAML file can be chosen or
    pasted instead; it is run in a directory of its own beside the CSV made from
    it, as bs-yaml-quiz would leave it, with `--msa-as-sa`, and the page offers
@@ -814,8 +818,9 @@ the name is refused, as the command refuses it.
    runs at a time for a session, and closing the page stops nothing. The
    machine it runs on needs `chromium` on `PATH` and `websocket-client`, or
    setup-quiz prints those steps for a person, as it does in a terminal.
-2. **Copy it into the sections**, `copy-quiz`: once the questions are in the
-   shell. Making a quiz in a shell ends with a link to this, filled in.
+2. **Copy a quiz**, `copy-quiz`: from any course or dev shell holding just
+   that quiz into any others, once its questions are in. Making a quiz
+   elsewhere ends with a link to this, filled in.
 3. **Course defaults**, `quiz-defaults`: each course's, and a form that saves
    one course's, with `--set` for what changed and `--unset` for what was
    emptied.

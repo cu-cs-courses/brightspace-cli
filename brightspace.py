@@ -2810,12 +2810,6 @@ def copy_job(s, ou, source, components):
         time.sleep(COPY_POLL)
 
 
-def students_in(s, ou):
-    le, _ = s.versions()
-    return [u for u in s.api(f"/d2l/api/le/{le}/{ou}/classlist/")
-            if re.search(r"student|learner", u.get("ClasslistRoleDisplayName") or "", re.I)]
-
-
 def same_name(a, b):
     return a.strip().lower() == b.strip().lower()
 
@@ -3264,32 +3258,30 @@ def cmd_views(args):
 
 
 def cmd_copy_quiz(args):
-    """Copy the one quiz in a shell course into each of several sections.
+    """Copy the one quiz in a course or dev shell into each of several others.
 
     The API copies a whole tool, so asked for quizzes it copies every quiz in
-    the course it copies from. That course is therefore a shell: no students,
-    and exactly one quiz, the one to copy, made there with its questions and
-    settings. Each section receives exactly that quiz, with its questions, its
-    dates and whether it is shown -- the same in every section, the first one
-    included.
+    the course it copies from. That course, the shell here whatever it is, a
+    dev shell or a course with students, therefore holds exactly one quiz, the
+    one to copy, made there with its questions and settings. Each course named
+    receives exactly that quiz, with its questions, its dates and whether it is
+    shown -- the same in every one, the first included.
 
     The copy drops the quiz's link to a grade item. So each section's copy is
     attached to that section's item of the quiz's own name, or, where there is
     none and --item-like names one, to a new item shaped like that one.
 
     Without --go it checks everything and prints the plan, and sends nothing.
-    It stops before copying anything if the shell has students or holds any
-    number of quizzes but one, or if a section already has a quiz of that name.
+    It stops before copying anything if the shell holds any number of quizzes
+    but one, or if a course named already has a quiz of that name.
     Nothing is deleted anywhere, unless --clear asks for the shell's quiz to go
     once every section has its copy, which leaves the shell ready for the next.
     """
     shell = course_site(args.shell)
     s = open_session(args, shell.host)
     le, _ = s.versions()
-    people = students_in(s, shell.ou)
-    if people:
-        raise Failed(f"{args.shell} has {len(people)} students, so it is a section and not a shell: "
-                     "a copy is made from a course with no students")
+    # Students or not: no dev shell is tied to a course (2026-12-06). The
+    # attempts stay behind, since a copy takes the quiz and not its attempts.
     held = list(s.objects(f"/d2l/api/le/{le}/{shell.ou}/quizzes/"))
     if len(held) != 1:
         raise Failed(f"{args.shell} holds {len(held)} quizzes"
@@ -4311,7 +4303,7 @@ def quiz_summary(plan, template=None):
         else "settings copied from the quiz numbered before it")
     if shell:
         copied += f" in {plan['template_course']}"
-        item = "no grade item in the shell: each copy goes to its section's"
+        item = "no grade item where it is made: each copy gets one where it lands"
     elif plan["item"]:
         item = (f"scores to a grade item {plan['name']!r}"
                 + (f", out of {plan['points']}" if "points" in plan else ""))
@@ -4897,12 +4889,13 @@ def cmd_setup_quiz(args):
     le, _ = s.versions()
     quizzes = list(s.objects(f"/d2l/api/le/{le}/{ou}/quizzes/"))
     if shell:
-        people = students_in(s, ou)
-        if people:
-            raise Failed(f"{shell} has {len(people)} students, so it is a section and not a shell")
+        # Any course or dev shell will do, students or not (Artem, 2026-12-06: no
+        # dev shells for spring, so none is tied to a course); but a copy takes
+        # every quiz in it, so the quiz made there to be copied is the only one.
         if quizzes:
             raise Failed(f"{shell} holds {len(quizzes)} quizzes ({', '.join(repr(x['Name']) for x in quizzes)}): "
-                         "a shell starts empty, since copying it takes every quiz in it")
+                         "a quiz made to be copied is made where no other quiz is, since copying from there "
+                         "takes every quiz in it")
     elif any(quiz_named(q["Name"], plan["name"]) for q in quizzes):
         raise Failed(f"{target} already has a quiz called {plan['name']!r}; --check reads it back")
     from_label = plan["template_course"]
@@ -4943,7 +4936,7 @@ def cmd_setup_quiz(args):
                                  active=False),
               description=plan.get("description_html"), template=template,
               template_from=from_label if from_ou != ou else None,
-              item_hint=("a shell's has nowhere to send scores; each copy goes to its section's" if shell else
+              item_hint=("where it is made has no grade item; each copy gets one where it lands" if shell else
                          "the plan says grade_item: none" if not plan["item"] else
                          "--go attaches the one made above, which a plan cannot name"))
     names_in = ("header", "footer", "lockdown_password", "live_proctoring_code")
@@ -5810,7 +5803,7 @@ def main(argv=None):
     x.add_argument("--grade-item", dest="grade_item", action=argparse.BooleanOptionalAction,
                    help="a grade item of the quiz's name, or with --no-grade-item none")
     x.add_argument("--description", help="what students read before they start, in Markdown")
-    x.add_argument("--shell", help="make it in this empty shell, to copy into the course's sections after")
+    x.add_argument("--shell", help="make it in this course or dev shell, holding no other quiz, to copy from after")
     x.add_argument("--lockdown", action=argparse.BooleanOptionalAction,
                    help="require LockDown Browser, or with --no-lockdown not")
     x.add_argument("--lockdown-domains", dest="lockdown_domains",
@@ -5854,10 +5847,10 @@ def main(argv=None):
     x.add_argument("--unset", action="append", default=[], metavar="KEY", help="take one away")
     x.set_defaults(fn=cmd_quiz_defaults)
 
-    x = sub.add_parser("copy-quiz", help="copy the one quiz in a shell course into each of several sections",
+    x = sub.add_parser("copy-quiz", help="copy the one quiz in a course or dev shell into each of several others",
                        description=cmd_copy_quiz.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    x.add_argument("shell", help="the course the quiz was made in, with no students and no other quiz")
-    x.add_argument("--to", nargs="+", required=True, metavar="COURSE", help="the sections to copy it into")
+    x.add_argument("shell", help="the course or dev shell the quiz is in, holding no other quiz")
+    x.add_argument("--to", nargs="+", required=True, metavar="COURSE", help="the courses or dev shells to copy it into")
     x.add_argument("--item-like", dest="item_like", metavar="ITEM",
                    help="where a section has no grade item named like the quiz, make one shaped like this one")
     x.add_argument("--go", action="store_true", help="copy; without it, check and print the plan")

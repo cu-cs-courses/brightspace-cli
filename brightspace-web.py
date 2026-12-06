@@ -294,7 +294,7 @@ button.remove { border-color: var(--line); color: var(--muted); }
 QUIZ_SCRIPT = """<script>
 var DEFAULTS = JSON.parse(document.getElementById("defaults").textContent);
 var GISTS = JSON.parse(document.getElementById("gists").textContent);
-function course_changed() {
+function course_changed(first) {
   var form = document.getElementById("make"), d = DEFAULTS[form.course.value] || {};
   document.getElementById("gist").textContent = GISTS[form.course.value] || "";
   form.querySelectorAll("[data-default]").forEach(function (el) {
@@ -305,12 +305,18 @@ function course_changed() {
   if (item) item.textContent = "as the course's defaults say: " + ("grade_item" in d ? "none" : "one of the quiz's name");
   var sections = !!d.sections, here = form.querySelector("input[name=route][value=course]");
   here.disabled = sections;
-  if (sections) form.querySelector("input[name=route][value=shell]").checked = true;
-  if (d.shell && !form.dataset.touched) form.shell.value = d.shell;
+  // On load the form keeps the route and shell the server drew; a course chosen
+  // afterwards takes its own route, and its defaults' shell if they name one, so
+  // that a form left on 115 and its shell does not send 100's quiz there
+  // unasked (2026-12-06). Any course or dev shell can still be picked by hand.
+  if (first) return;
+  if (sections || d.shell) form.querySelector("input[name=route][value=shell]").checked = true;
+  else here.checked = true;
+  if (d.shell) form.shell.value = d.shell;
 }
-document.getElementById("make").course.addEventListener("change", course_changed);
+document.getElementById("make").course.addEventListener("change", function () { course_changed(false); });
 document.getElementById("make").shell.addEventListener("change", function () { this.form.dataset.touched = "1"; });
-course_changed();
+course_changed(true);
 // The defaults form holds one course's saved defaults at a time, and says
 // which in d_loaded, so that Save changes them rather than clearing them.
 document.getElementById("dcourse").addEventListener("change", function () {
@@ -533,10 +539,12 @@ def quiz_part(profile, rows, form, slots, edit, copy, fresh):
                f'<label><input type="radio" name="route" value="course"{" checked" if route == "course" else ""}>'
                "In the course itself</label>"
                f'<label><input type="radio" name="route" value="shell"{" checked" if route == "shell" else ""}>'
-               "In an empty shell, to copy into the course's sections afterwards, in step 2:"
+               "In another course or dev shell, holding no other quiz, to copy from in step 2:"
                f'<select name="shell">{options([(x, named[x]) for x in labels], shell)}</select></label>'
-               '<p class="hint">A course taught as several sections is always made in a shell, so that each '
-               "section gets the same quiz. Its questions go into the shell by hand, between the two steps.</p>"
+               '<p class="hint">The course gives the defaults and the quiz whose settings are copied; the quiz '
+               "itself can be made anywhere of yours, a dev shell or another course, and copied on from there. "
+               "A copy takes every quiz where it is made, so that place holds no other. A name for several "
+               "sections is always made this way, so that each section gets the same quiz.</p>"
                "</fieldset><fieldset><legend>The quiz</legend>"
                "<p class=\"hint\">What is left empty comes from the course's defaults, shown greyed; "
                'step 3 below changes them. Start and end are times on the date.</p><div class="grid">')
@@ -575,24 +583,26 @@ def quiz_part(profile, rows, form, slots, edit, copy, fresh):
 
     # 2. Copy it into the sections: copy-quiz.
     ticked = set(copy.get("to") or form.get("to") or [])
-    out.append('<h2 class="part" id="copy-it">2. Copy it into the sections</h2>'
-               '<p class="hint">For a quiz made in a shell, once its questions are in there.</p>'
+    out.append('<h2 class="part" id="copy-it">2. Copy a quiz</h2>'
+               '<p class="hint">From any course or dev shell of yours into any others, once its questions are '
+               "in.</p>"
                '<form method="post" action="/copy-quiz#copy-it">' + hidden
-               + '<fieldset><legend>From</legend><p class="hint">The shell: a course of yours with no students, '
-               "holding exactly the quiz to copy.</p>"
+               + '<fieldset><legend>From</legend><p class="hint">A course or dev shell holding exactly the quiz '
+               "to copy: Brightspace copies every quiz in it.</p>"
                f'<select name="shell">{options([(x, named[x]) for x in labels], copy.get("shell") or form.get("from", ""))}'
                "</select></fieldset>"
-               "<fieldset><legend>Into</legend><p class=\"hint\">Every section that should receive it.</p>"
+               "<fieldset><legend>Into</legend><p class=\"hint\">Every course or dev shell that should receive "
+               "it.</p>"
                + "".join(f'<label><input type="checkbox" name="to" value="{esc(x)}"{" checked" if x in ticked else ""}>'
                          f'{esc(named[x])}</label>' for x in labels)
                + "</fieldset><fieldset><legend>Grade item</legend>"
-               "<p class=\"hint\">A copy loses its grade item, so each is attached to its section's item of the "
-               "quiz's own name. Where a section has none, a new one is made shaped like this one; "
+               "<p class=\"hint\">A copy loses its grade item, so each is attached to the item of the quiz's own "
+               "name where it lands. Where there is none, a new one is made shaped like this one; "
                "<code>previous</code> is the item of the quiz numbered before it. Empty makes none.</p>"
                f'<input type="text" name="item_like" value="{esc(copy.get("item_like", form.get("item_like", "")))}"'
                ' placeholder="previous">'
                f'<label><input type="checkbox" name="clear"{" checked" if copy.get("clear", form.get("clear")) else ""}>'
-               "Afterwards, delete the quiz from the shell, ready for the next one</label></fieldset>"
+               "Afterwards, delete the quiz where it was copied from, unless it has attempts</label></fieldset>"
                '<div class="buttons"><button name="action" value="check">Check, and send nothing</button>'
                '<button name="action" value="copy" class="go">Copy</button></div></form>')
     out.append(slots.get("copied", ""))
@@ -636,13 +646,13 @@ def quiz_part(profile, rows, form, slots, edit, copy, fresh):
     out.append('<label>Grade item<select name="d_grade_item">'
                + options([("", "one of the quiz's name"), ("none", "none")],
                          "none" if "grade_item" in values else "") + "</select></label>"
-               '<label>Shell<select name="d_shell">'
+               '<label>Made in, by default<select name="d_shell">'
                + options([("", "none")] + [(x, named[x]) for x in labels], values.get("shell", ""))
                + "</select></label></div>"
                '<label>Description, in Markdown<textarea name="d_description" rows="4">'
                f'{esc(values.get("description", ""))}</textarea></label>'
-               "<p class=\"hint\">Sections, for a course taught as several: each gets a copy of the quiz made in "
-               "the shell.</p>"
+               "<p class=\"hint\">Sections, for a course taught as several: each gets a copy of the quiz made "
+               "where <i>Made in</i> says, any course or dev shell of yours.</p>"
                + "".join(f'<label><input type="checkbox" name="d_sections" value="{esc(x)}"'
                          f'{" checked" if x in B.section_labels(values.get("sections", "")) else ""}>{esc(named[x])}</label>'
                          for x in labels)
@@ -897,8 +907,8 @@ def job_page(job):
         if job.shell and not code and job.action == "go":
             # Step 1 done: step 2 is ready, once the questions are in the shell.
             q = urllib.parse.urlencode({"as": job.profile, "copy": job.shell[0], "shell": job.shell[1]})
-            extra += (f'<p>Next, in the shell, its questions; then <a href="/quizzes?{esc(q)}#copy-it">step 2</a> '
-                      "copies it into the sections, ready as it is.</p>")
+            extra += (f'<p>Next, its questions, in {esc(job.shell[1])}; then <a href="/quizzes?{esc(q)}#copy-it">'
+                      "step 2</a> copies it on, ready as it is.</p>")
         if job.csv and not code:
             data = base64.b64encode(job.csv[1].encode("utf-8")).decode()
             extra = (f'<p><a download="{esc(job.csv[0])}" href="data:text/csv;charset=utf-8;base64,{data}">'
@@ -917,15 +927,19 @@ def run_make(form, profile, owner=None):
     """setup-quiz for the make form: the course and the route, and every field
     filled in as a flag; an empty one is the course's default."""
     labels = labels_of(profile)
-    groups = [c for c, keys in defaults_of(profile)[0].items() if keys.get("sections")]
+    defaults = defaults_of(profile)[0]
+    groups = [c for c, keys in defaults.items() if keys.get("sections")]
     course = form.get("course", "")
     if course not in labels + groups:
         raise ValueError(f"{course!r} is not one of your courses")
     argv = ["setup-quiz", "--course", course]
     if form.get("route") == "shell":
-        if form.get("shell") not in labels:
-            raise ValueError(f"{form.get('shell')!r} is not one of your courses")
-        argv += ["--shell", form["shell"]]
+        shell = form.get("shell")
+        if shell not in labels:
+            raise ValueError(f"{shell!r} is not one of your courses")
+        if shell == course:
+            raise ValueError(f"{shell} is the course itself: choose In the course itself")
+        argv += ["--shell", shell]
     if not form.get("name", "").strip():
         raise ValueError("the quiz needs a name")
     for key, _, _ in MAKE + [("description", "", "")]:
@@ -954,7 +968,7 @@ def run_copy(form, profile, owner=None):
     shell = course(form.get("shell", ""))
     to = [course(v) for v in form.get("to", [])]
     if not to:
-        raise ValueError("tick at least one section to copy into")
+        raise ValueError("tick at least one course or dev shell to copy into")
     argv = ["copy-quiz", shell, "--to", *to]
     if form.get("item_like", "").strip():
         argv.append("--item-like=" + form["item_like"].strip())
@@ -1188,8 +1202,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         if where == "/make" and form.get("route") == "shell" and action == "go" and not code:
             # Step 1 done: step 2 is ready, once the questions are in the shell.
             copy = step_two(profile, form.get("course", ""), form.get("shell"))
-            extra += ("<p>Next, in the shell, its questions; then step 2 below copies it into the sections, "
-                      "ready as it is.</p>")
+            extra += (f"<p>Next, its questions, in {html.escape(form.get('shell', ''))}; then step 2 below "
+                      "copies it on, ready as it is.</p>")
         self.reply(200, page(profiles, profile, tab, form, {slot: result(verdict, code == 0, line, output, extra)},
                              edit=edit, copy=copy, fresh=where == "/defaults" and not code))
 

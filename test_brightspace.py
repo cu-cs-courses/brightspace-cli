@@ -1110,7 +1110,8 @@ if COOKIES_OK:
     run("copy-quiz", "shell", "--to", "240", "--item-like", "nope", ok=False, has=["240 has no grade item 'nope'"])
     run("copy-quiz", "shell", "--to", "shell", ok=False, has=["shell is the shell itself"])
     SHELLS["people"].append({"DisplayName": "Una S", "ClasslistRoleDisplayName": "Student"})
-    run("copy-quiz", "shell", "--to", "240", ok=False, has=["shell has 1 students, so it is a section"])
+    # Students in the source stop nothing: any course or dev shell is a source (2026-12-06).
+    run("copy-quiz", "shell", "--to", "240", has=["'Quiz 9' in shell: 3 questions", "nothing sent"])
     SHELLS["people"].pop()
     SHELLS["quizzes"].append(dict(SHELLS["quizzes"][0], QuizId=5002, Name="Quiz 10"))
     run("copy-quiz", "shell", "--to", "240", ok=False,
@@ -1837,14 +1838,14 @@ if COOKIES_OK:
             has=["grp is taught as sections (240)", "give a shell"])
         run("quiz-defaults", "grp", "--set", "shell=shell", has=["grp's shell set"])
         run("setup-quiz", "--course", "grp", "--name", "Quiz 17", "--date", "2026-10-21", ok=False,
-            has=["shell holds 1 quizzes ('Quiz 12')", "a shell starts empty"])
+            has=["shell holds 1 quizzes ('Quiz 12')", "made where no other quiz is"])
         SHELLS["quizzes"].clear()
         QUIZZES_MADE[[q["Name"] for q in QUIZZES_MADE].index("Quiz 16")]["CategoryId"] = 3
         run("setup-quiz", "--course", "grp", "--name", "Quiz 17", "--date", "2026-10-21", "--points", "5",
             ok=False, has=["a shell's quiz has none"])
         run("setup-quiz", "--course", "grp", "--name", "Quiz 17", "--date", "2026-10-21",
             has=["Quiz 17 made in shell, then copied into 240", "settings copied from 'Quiz 16' in 240",
-                 "no grade item in the shell", "modelled on 'Quiz 16' in 240", '"CategoryId": null',
+                 "no grade item where it is made", "modelled on 'Quiz 16' in 240", '"CategoryId": null',
                  "Then by hand, in shell", "copy-quiz shell --to 240 --item-like previous --go --clear"])
         fails += SHELLS["quizzes"] != []; print("   a plan makes nothing in the shell:", SHELLS["quizzes"] == [])
         run("setup-quiz", "--course", "grp", "--name", "Quiz 17", "--date", "2026-10-21", "--go",
