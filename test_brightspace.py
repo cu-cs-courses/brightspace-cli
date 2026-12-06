@@ -2162,4 +2162,35 @@ checks_ = [argv_ == want_,
                                     dict(got_, form={"liveProctoringCode": ["b", ""]})) == []]
 print(("ok  " if all(checks_) else "FAIL") + " copy-quiz's LockDown flags and form comparison", checks_)
 fails += not all(checks_)
+# The Journal tab: a student's HTML rebuilt from the allowlist, nothing that runs kept.
+spec_ = importlib.util.spec_from_file_location("bs_web", pathlib.Path(SCRIPT).with_name("brightspace-web.py"))
+web_ = importlib.util.module_from_spec(spec_); spec_.loader.exec_module(web_)
+clean_ = web_.journal_clean
+cases_ = [
+    ("<p>Hi <strong>there</strong><br></p>", "<p>Hi <strong>there</strong><br></p>"),
+    ("<script>alert(1)</script><p>x</p>", "<p>x</p>"),
+    ('<p onclick="x()" style="color:red">y</p>', "<p>y</p>"),
+    ('<a href="javascript:alert(1)">z</a>', "<a>z</a>"),
+    ('<a href="https://ex.org/?a=1&b=2">z</a>',
+     '<a href="https://ex.org/?a=1&amp;b=2" rel="noopener noreferrer nofollow" target="_blank">z</a>'),
+    ('<img src=x onerror="alert(1)">w', "w"),
+    ("<svg><script>alert(1)</script></svg>after", "after"),
+    ("<iframe src=x></iframe><style>body{}</style>v", "v"),
+    ("<p>open <em>em", "<p>open <em>em</em></p>"),
+    ("<p>a</div>b</p>", "<p>ab</p>"),
+    ("&lt;script&gt; stays text", "&lt;script&gt; stays text"),
+    ('<ol start="3" type="x"><li>c</li></ol>', '<ol start="3"><li>c</li></ol>'),
+    ('<td colspan="2; x">q</td>', "<td>q</td>"),
+    ("<code>a < b && c</code>", "<code>a &lt; b &amp;&amp; c</code>"),
+    ("<scr<script>ipt>alert(1)</script>", "ipt&gt;alert(1)"),
+]
+got_ = [(src, clean_(src), want) for src, want in cases_]
+bad_ = [(src, out, want) for src, out, want in got_ if out != want]
+print(("ok  " if not bad_ else "FAIL") + " the Journal's HTML cleaner", bad_ or len(cases_))
+fails += bool(bad_)
+policy_ = web_.JOURNAL_POLICY
+checks_ = ["default-src 'none'" in policy_, "'unsafe-inline'" not in policy_.split("script-src")[1],
+           "onchange=\"" + web_.SWITCH + "\"" in web_.top([{"name": "a"}, {"name": "b"}], {"name": "a"}, "journal", "")]
+print(("ok  " if all(checks_) else "FAIL") + " the Journal tab runs no script but the session picker's", checks_)
+fails += not all(checks_)
 print("FAILURES:", fails); sys.exit(1 if fails else 0)

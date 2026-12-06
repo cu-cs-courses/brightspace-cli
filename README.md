@@ -793,7 +793,7 @@ the only date in it.
 whoever would rather not type them; the rest can follow. Each button runs the
 command the page shows and prints what it printed, so the page checks and
 refuses exactly what the command does. A header says whose session it acts as,
-with a choice of sessions when there is one, and under it are two tabs.
+with a choice of sessions when there is one, and under it are three tabs.
 
 **Checklists**, the first, is `new-checklist`: a name, and items, each a box of
 Markdown and a due date, posted into every course ticked. It starts from the
@@ -824,6 +824,27 @@ the name is refused, as the command refuses it.
 3. **Course defaults**, `quiz-defaults`: each course's, and a form that saves
    one course's, with `--set` for what changed and `--unset` for what was
    emptied.
+
+**Journal** reads each course's Journal, the ungraded text folder students
+write in at the start and end of a class, a day at a time: Brightspace shows it
+a student at a time, so a day's answers there are a click per student (Julia,
+2026-12-06). A course's page lists every day with an entry, newest first, with
+how many students wrote; a day's page has every student's entries for that day,
+in order of last name, the ones who wrote nothing named at the end, and the days
+before and after a click away. Two more views of the same course: **by
+student**, each one's days written of the days the Journal had entries, their
+entries and their last day, each name opening everything that student wrote,
+newest first, with the next student a click away; and **who wrote when**, a grid
+of students by days, each mark that day's page at their entry, which shows who
+stopped writing at a glance. The folder is the course's one whose name holds
+*journal*, whatever else it is called (*My journal*, *Class journal*); with none
+or several the page lists the course's folders to pick from, and the pick stays
+in the link. A name the quiz defaults give `sections:`, such as 115, is one page
+with each section's entries apart. A folder is read once a minute at most.
+What a student wrote is HTML, shown on a page whose other tabs carry the token
+that presses their buttons, so it is rebuilt from a list of tags that only lay
+text out, and the tab's Content-Security-Policy runs no script but the session
+picker's.
 
     ./brightspace-web.py                      on your own machine, as you; it opens itself
     ./brightspace-web.py --access web.ini     behind Cloudflare Access, as whoever signed in

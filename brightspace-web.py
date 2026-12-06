@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """A web page for brightspace.py, for whoever would rather not type its commands.
-Two tabs, under a header that says whose session it acts as:
+Three tabs, under a header that says whose session it acts as:
 
     Checklists    a checklist, the same in several courses at once: its name,
                   and items in Markdown with their due dates, filled in from
                   the newest checklist in those courses to start from
     Quizzes       making a quiz, in its course or in a shell to copy into
                   several sections, copying it, and each course's quiz defaults
+    Journal       each course's Journal folder by day: every student's entries
+                  for a day on one page
 
 Each button runs the command the page shows, and prints what it printed.
 Making a quiz and comparing it with Brightspace run as jobs, each on a page of
@@ -57,7 +59,9 @@ import base64
 import concurrent.futures
 import hashlib
 import hmac
+import datetime as dt
 import html
+import html.parser
 import http.server
 import itertools
 import json
@@ -468,7 +472,7 @@ def gist(keys):
 
 
 # The tabs, each a page of its own: (its name, its path, its label).
-TABS = [("checklists", "/", "Checklists"), ("quizzes", "/quizzes", "Quizzes")]
+TABS = [("checklists", "/", "Checklists"), ("quizzes", "/quizzes", "Quizzes"), ("journal", "/journal", "Journal")]
 
 
 def top(profiles, profile, tab, who):
@@ -479,7 +483,7 @@ def top(profiles, profile, tab, who):
     # Whose session: each person picks among those web.ini gives them.
     if len(profiles) > 1:
         out.append(f'<form method="get" action="{path}" class="as"><label for="as">Session</label>'
-                   '<select id="as" name="as" onchange="this.form.submit()">'
+                   f'<select id="as" name="as" onchange="{SWITCH}">'
                    + options([(p["name"], p["name"]) for p in profiles], profile["name"])
                    + "</select><noscript><button>Switch</button></noscript></form>")
     out.append(f'</div><p class="who">{esc(who)}</p><nav class="tabs">')
@@ -494,6 +498,8 @@ def page(profiles, profile, tab="checklists", form=None, slots=None, edit=None, 
     who, rows = known(profile)
     if tab == "quizzes":
         body, script = quiz_part(profile, rows, form, slots, edit, copy or {}, fresh)
+    elif tab == "journal":
+        body, script = journal_part(profile, rows, form)
     else:
         body, script = checklist_part(profile, rows, form, slots)
     return "\n".join(["<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">",
@@ -1062,16 +1068,417 @@ def result(verdict, good, line, output, extra=""):
             f"<p><code>{esc(line)}</code></p>{extra}<pre>{esc(output)}</pre></section>")
 
 
+# --- the Journal ---------------------------------------------------------------
+# Each course's Journal, an ungraded text folder students write in at the start
+# and end of a class, read a day at a time: Brightspace shows it a student at a
+# time, so a day's answers there are a click per student (Julia, 2026-12-06).
+#
+#     /journal?as=S                       the session's courses
+#     /journal?as=S&course=C              every day with at least one entry
+#     /journal?as=S&course=C&day=D        that day's entries, everyone's on one page
+#
+# The folder is the course's one whose name holds "journal": Artem's courses
+# call it My journal and Julia's Class journal. With none or several, the page
+# lists the course's folders to pick from, and the pick rides in the link as
+# &folder=NAME. A name with sections in the quiz defaults, Julia's 115, reads
+# each section and shows them apart.
+#
+# What a student wrote is HTML from Brightspace's editor, on a page whose other
+# tabs carry the token that presses this page's buttons, so it is rebuilt from
+# an allowlist (journal_clean) and the tab forbids every script but the one
+# handler the header's session picker uses (JOURNAL_POLICY).
+
+JOURNAL_FRESH = 60          # seconds a read of a folder answers for
+JOURNAL_CACHE, JOURNAL_LOCKS, JOURNAL_LOCK = {}, {}, threading.Lock()
+
+# Brightspace's editor makes these, counted over 120's 550 entries on
+# 2026-12-06, and none of them can run anything.
+JOURNAL_TAGS = {"p", "br", "div", "span", "strong", "b", "em", "i", "u", "s", "sub", "sup", "code", "pre",
+                "blockquote", "h1", "h2", "h3", "h4", "h5", "h6", "ul", "ol", "li", "table", "thead",
+                "tbody", "tr", "td", "th", "hr", "a"}
+JOURNAL_VOID = {"br", "hr"}
+JOURNAL_DROPPED = {"script", "style", "iframe", "object", "embed", "template", "noscript", "svg", "math",
+                   "textarea", "select", "title", "head"}        # a tag whose text goes with it
+JOURNAL_ATTRS = {"a": {"href"}, "ol": {"start"}, "td": {"colspan", "rowspan"}, "th": {"colspan", "rowspan"}}
+SWITCH = "this.form.submit()"     # the session picker's onchange, in top()
+JOURNAL_POLICY = ("default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; base-uri 'none'; "
+                  "form-action 'self'; frame-ancestors 'none'; script-src 'unsafe-hashes' 'sha256-"
+                  + base64.b64encode(hashlib.sha256(SWITCH.encode()).digest()).decode() + "'")
+
+JOURNAL_STYLE = """<style>
+.entry { border-left: 3px solid var(--line); padding: .1rem 0 .1rem 1rem; margin: .3rem 0 1.4rem; }
+.entry h1, .entry h2, .entry h3, .entry h4, .entry h5, .entry h6 { font-size: 1rem; margin: .6rem 0 .3rem; }
+.entry p { margin: .4rem 0; }
+.entry td, .entry th { border: 1px solid var(--line); padding: .2rem .4rem; font-weight: normal;
+                       text-align: left; white-space: normal; }
+.entry table { width: auto; }
+h3.student { font-size: 1.05rem; margin: 1.2rem 0 .2rem; }
+.stamp { color: var(--muted); font-size: .85rem; font-weight: normal; }
+.nav { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; margin: .5rem 0 1rem; }
+.days td { text-align: right; } .days td:first-child { text-align: left; }
+.days th { text-align: right; font-size: .85rem; color: var(--muted); font-weight: normal; }
+.days th:first-child { text-align: left; }
+.missing { color: var(--muted); font-size: .9rem; }
+.views { margin: .2rem 0 1rem; }
+.wide { overflow-x: auto; }
+table.grid { width: auto; font-size: .85rem; }
+table.grid th, table.grid td { text-align: center; padding: .2rem .35rem; border-top: 1px solid var(--line); }
+table.grid th:first-child, table.grid td:first-child { text-align: left; position: sticky; left: 0;
+                                                      background: var(--bg); }
+table.grid th { font-weight: normal; color: var(--muted); white-space: nowrap; }
+table.grid td a { text-decoration: none; }
+table.people th { text-align: left; font-size: .85rem; color: var(--muted); font-weight: normal; }
+table.people td:last-child { text-align: left; }
+</style>"""
+
+
+class JournalClean(html.parser.HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out, self.open, self.skip = [], [], 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in JOURNAL_DROPPED:
+            self.skip += 1
+            return
+        if self.skip or tag not in JOURNAL_TAGS:
+            return
+        kept = []
+        for name, value in attrs:
+            if name not in JOURNAL_ATTRS.get(tag, ()) or value is None:
+                continue
+            value = value.strip()
+            if name == "href" and not re.match(r"(https?:|mailto:)", value, re.I):
+                continue
+            if name != "href" and not value.isdigit():
+                continue
+            kept.append(f' {name}="{html.escape(value, quote=True)}"')
+        if tag == "a" and kept:
+            kept.append(' rel="noopener noreferrer nofollow" target="_blank"')
+        self.out.append(f"<{tag}{''.join(kept)}>")
+        if tag not in JOURNAL_VOID:
+            self.open.append(tag)
+
+    def handle_startendtag(self, tag, attrs):
+        if tag in JOURNAL_DROPPED:
+            return
+        self.handle_starttag(tag, attrs)
+        if tag in JOURNAL_TAGS and tag not in JOURNAL_VOID and not self.skip and self.open[-1:] == [tag]:
+            self.out.append(f"</{self.open.pop()}>")
+
+    def handle_endtag(self, tag):
+        if tag in JOURNAL_DROPPED:
+            self.skip = max(0, self.skip - 1)
+            return
+        if self.skip or tag in JOURNAL_VOID or tag not in self.open:
+            return
+        while self.open:             # what the student left open inside it closes too
+            last = self.open.pop()
+            self.out.append(f"</{last}>")
+            if last == tag:
+                break
+
+    def handle_data(self, data):
+        if not self.skip:
+            self.out.append(html.escape(data, quote=False))
+
+
+def journal_clean(text):
+    """A student's HTML rebuilt from JOURNAL_TAGS and JOURNAL_ATTRS alone: any
+    other tag's text kept as text, a script's or a style's dropped with it, and
+    every tag left open closed."""
+    p = JournalClean()
+    p.feed(text or "")
+    p.close()
+    return "".join(p.out) + "".join(f"</{t}>" for t in reversed(p.open))
+
+
+def journal_courses(profile):
+    """[(name, [section labels])]: each course in the courses file, then each
+    name the quiz defaults give sections to, all of whose sections are there."""
+    labels = labels_of(profile)
+    groups = [(g, B.section_labels(keys["sections"])) for g, keys in defaults_of(profile)[0].items()
+              if keys.get("sections") and g not in labels]
+    return [(label, [label]) for label in labels] + [
+        (g, parts) for g, parts in groups if parts and all(p in labels for p in parts)]
+
+
+def journal_read(profile, labels, want=None):
+    """(entries, sections, problems) for the course made of these labels. An
+    entry is a dict of when, day, section, name, key and html; a section of its
+    label, its folder's name and its students as [(key, name)]; a problem a line
+    saying why a section was not read. want names the folder; without it, the
+    one whose name holds "journal". Raises JournalPick with the folders to pick
+    among when that finds none or several."""
+    with JOURNAL_LOCK:
+        lock = JOURNAL_LOCKS.setdefault(profile["session"] or "", threading.Lock())
+    entries, sections, problems = [], [], []
+    with lock:
+        try:
+            s = B.open_session(argparse.Namespace(base_url=None, json=False), session=profile["session"])
+            le, _ = s.versions()
+        except (B.Failed, B.NotLoggedIn) as e:
+            return [], [], [f"Not logged in to Brightspace: {e}"]
+        for label in labels:
+            try:
+                ou = B.course_site(label, profile["courses"]).ou
+                fs = B.folders(s, ou)
+                if want:
+                    hits = [f for f in fs if f["Name"].strip().lower() == want.strip().lower()]
+                else:
+                    hits = [f for f in fs if "journal" in f["Name"].lower()]
+                if len(hits) != 1:
+                    raise JournalPick(label, fs, want, len(hits))
+                folder = hits[0]
+                key = (profile["session"], ou, folder["Id"])
+                held = JOURNAL_CACHE.get(key)
+                if not held or time.time() - held[0] > JOURNAL_FRESH:
+                    roster = s.api(f"/d2l/api/le/{le}/{ou}/classlist/")
+                    held = (time.time(), B.entries(s, ou, folder["Id"]), roster)
+                    JOURNAL_CACHE[key] = held
+            except JournalPick:
+                raise
+            except (B.Failed, B.NotLoggedIn, OSError, ValueError) as e:
+                problems.append(f"{label}: {e}")
+                continue
+            _, got, roster = held
+            people = {str(p.get("Identifier")): p for p in roster}
+
+            def key_of(p):
+                return ((p.get("LastName") or "").lower(), (p.get("FirstName") or "").lower())
+
+            def name_of(p):
+                return " ".join(filter(None, (p.get("FirstName"), p.get("LastName")))) or p.get("DisplayName") or "?"
+            for when, display, uid, sub in got:
+                p = people.get(str(uid)) or {"DisplayName": display, "LastName": display}
+                comment = sub.get("Comment") or {}
+                body = comment.get("Html") or ""
+                entries.append({"when": when, "day": when.date(), "section": label, "uid": str(uid),
+                                "name": name_of(p), "key": key_of(p),
+                                "html": journal_clean(body) if body.strip() else
+                                f"<p>{html.escape(comment.get('Text') or '(no text)')}</p>"})
+            learners = [p for p in roster
+                        if re.search(r"student|learner", p.get("ClasslistRoleDisplayName") or "", re.I)]
+            sections.append({"label": label, "folder": folder["Name"],
+                             "students": sorted((key_of(p), name_of(p), str(p.get("Identifier")))
+                                                for p in learners)})
+    return entries, sections, problems
+
+
+class JournalPick(Exception):
+    """No one folder to read: the course's folders, to pick from."""
+
+    def __init__(self, label, folders, want, found):
+        super().__init__(label)
+        self.label, self.folders, self.want, self.found = label, folders, want, found
+
+
+def short_day(day):
+    return f"{day:%a} {day.day} {day:%b}"
+
+
+def journal_roll(entries, sections):
+    """Each section's people, in order of last name: its students, and anyone
+    else who wrote, someone since dropped; each a dict of uid, name and key."""
+    out = []
+    for s in sections:
+        seen = {uid: {"uid": uid, "name": name, "key": key} for key, name, uid in s["students"]}
+        for e in entries:
+            if e["section"] == s["label"] and e["uid"] not in seen:
+                seen[e["uid"]] = {"uid": e["uid"], "name": e["name"], "key": e["key"]}
+        out.append((s, sorted(seen.values(), key=lambda p: (p["key"], p["name"]))))
+    return out
+
+
+def journal_people(entries, sections, by_day, base, several, grid):
+    """By student: each one's count of days, entries and the last day they
+    wrote; or, as a grid, which days each wrote on, each cell that day's page
+    at their entry."""
+    esc = html.escape
+    days = sorted(by_day)
+    wrote = {}
+    for e in entries:
+        wrote.setdefault((e["section"], e["uid"]), []).append(e)
+    out = []
+    for s, people in journal_roll(entries, sections):
+        if several:
+            out.append(f'<h2 class="part">{esc(s["label"])}</h2>')
+        held = [d for d in days if any(e["section"] == s["label"] for e in by_day[d])]
+        rows = ""
+        for person in people:
+            theirs = wrote.get((s["label"], person["uid"]), [])
+            on = {}
+            for e in theirs:
+                on[e["day"]] = on.get(e["day"], 0) + 1
+            name = f'<a href="{base}&amp;student={esc(person["uid"])}">{esc(person["name"])}</a>'
+            if grid:
+                cells = "".join(
+                    f'<td><a href="{base}&amp;day={d.isoformat()}#s{esc(person["uid"])}" '
+                    f'title="{esc(short_day(d))}">{on[d] if on[d] > 1 else "&check;"}</a></td>'
+                    if d in on else "<td></td>" for d in held)
+                rows += f"<tr><td>{name}</td>{cells}<td>{len(on)}</td></tr>"
+            else:
+                last = max(on) if on else None
+                rows += (f"<tr><td>{name}</td><td>{len(on)} of {len(held)}</td><td>{len(theirs)}</td>"
+                         f"<td>{esc(short_day(last)) if last else '—'}</td></tr>")
+        if grid:
+            head = ("<tr><th>Student</th>" + "".join(f'<th title="{esc(short_day(d))}">{d.month}/{d.day}</th>'
+                                                    for d in held) + "<th>Days</th></tr>")
+            out.append(f'<div class="wide"><table class="grid">{head}{rows}</table></div>')
+        else:
+            out.append(f'<table class="people"><tr><th>Student</th><th>Days written</th><th>Entries</th>'
+                       f"<th>Last</th></tr>{rows}</table>")
+    return out
+
+
+def journal_student(entries, sections, uid, base, several):
+    """Everything one student wrote, newest first, a day at a time, with the
+    students before and after them a click away."""
+    esc = html.escape
+    roll = [(s, p) for s, people in journal_roll(entries, sections) for p in people]
+    at = next((i for i, (_, p) in enumerate(roll) if p["uid"] == uid), None)
+    if at is None:
+        return ["<p class=\"bad\">No such student in this course.</p>"]
+    s, person = roll[at]
+    theirs = sorted((e for e in entries if e["uid"] == uid), key=lambda e: e["when"], reverse=True)
+    held = {e["day"] for e in entries if e["section"] == s["label"]}
+    days = sorted({e["day"] for e in theirs}, reverse=True)
+    step = lambda i, text: f'<a href="{base}&amp;student={esc(roll[i][1]["uid"])}">{text}</a>'
+    nav = ('<p class="nav"><span>' + (step(at - 1, f"&larr; {esc(roll[at - 1][1]['name'])}") if at else "")
+           + f'</span><a href="{base}&amp;view=students">Every student</a><span>'
+           + (step(at + 1, f"{esc(roll[at + 1][1]['name'])} &rarr;") if at + 1 < len(roll) else "")
+           + "</span></p>")
+    out = [f"<h3>{esc(person['name'])}" + (f' <span class="stamp">{esc(s["label"])}</span>' if several else "")
+           + "</h3>", nav,
+           f"<p>{len(theirs)} entries on {len(days)} of the {len(held)} days the Journal has entries"
+           + (f", the last {esc(short_day(days[0]))}" if days else "") + ".</p>"]
+    for d in days:
+        out.append(f'<h3 class="student"><a href="{base}&amp;day={d.isoformat()}#s{esc(uid)}">'
+                   f"{d:%A}, {d.day} {d:%B %Y}</a></h3>")
+        mine = sorted((e for e in theirs if e["day"] == d), key=lambda e: e["when"])
+        for e in mine:
+            out.append(f'<div class="entry"><p class="stamp">{e["when"]:%H:%M}</p>{e["html"]}</div>')
+    if days:
+        out.append(nav)
+    return out
+
+
+def journal_part(profile, rows, q):
+    """The Journal tab: (its body, no script)."""
+    esc = html.escape
+    me = urllib.parse.quote(profile["name"])
+    named = {label: name for label, _, name in rows}
+    courses = journal_courses(profile)
+    chosen = dict(courses).get(q.get("course", ""))
+    if not chosen:
+        if not courses:
+            return [f"<p>No courses are listed in {esc(str(profile['courses'] or B.COURSES_FILE))}.</p>"], ""
+        items = "".join(
+            f'<li><a href="/journal?as={me}&amp;course={urllib.parse.quote(c)}">{esc(c)}</a>'
+            + (f' <span class="name">{esc(named.get(c, ""))}</span>' if named.get(c) else
+               f' <span class="name">sections {esc(", ".join(parts))}</span>' if len(parts) > 1 else "")
+            + "</li>" for c, parts in courses)
+        return [JOURNAL_STYLE, '<h2 class="part">The Journal, by day</h2>'
+                "<p class=\"hint\">Each course's Journal folder, every student's entries for a day on one page.</p>"
+                f"<ul>{items}</ul>"], ""
+    course, want = q["course"], q.get("folder") or None
+    base = f"/journal?as={me}&amp;course={urllib.parse.quote(course)}" + (
+        f"&amp;folder={urllib.parse.quote(want)}" if want else "")
+    out = [JOURNAL_STYLE, f'<p><a href="/journal?as={me}">All courses</a></p>']
+    try:
+        entries, sections, problems = journal_read(profile, chosen, want)
+    except JournalPick as e:
+        said = (f"No folder in {e.label} is called {want!r}." if want else
+                f"{e.label} has {'no folder whose name holds' if not e.found else 'several folders named with'} "
+                "“journal”.")
+        picks = "".join(f'<li><a href="/journal?as={me}&amp;course={urllib.parse.quote(course)}&amp;folder='
+                        f'{urllib.parse.quote(f["Name"])}">{esc(f["Name"])}</a></li>' for f in e.folders)
+        return out + [f'<h2 class="part">{esc(course)}</h2><p>{esc(said)} Which folder is its Journal?</p>'
+                      f"<ul>{picks}</ul>"], ""
+    folders = sorted({s["folder"] for s in sections})
+    out.append(f'<h2 class="part">The Journal in {esc(course)}</h2>'
+               + (f'<p class="hint">The folder <em>{esc(", ".join(folders))}</em>, read at '
+                  f"{time.strftime('%H:%M')}, at most a minute old.</p>" if folders else "")
+               + "".join(f'<p class="bad">{esc(p)}</p>' for p in problems))
+    by_day = {}
+    for e in entries:
+        by_day.setdefault(e["day"], []).append(e)
+    several = len(chosen) > 1
+    view = q.get("view") or ""
+    if not q.get("day") and not q.get("student"):
+        tabs = [("", "By day"), ("students", "By student"), ("grid", "Who wrote when")]
+        out.append('<p class="views">' + " · ".join(
+            f"<strong>{label}</strong>" if v == view else
+            f'<a href="{base}{f"&amp;view={v}" if v else ""}">{label}</a>' for v, label in tabs) + "</p>")
+    if q.get("student"):
+        return out + journal_student(entries, sections, q["student"], base, several), ""
+    if view in ("students", "grid") and by_day:
+        return out + journal_people(entries, sections, by_day, base, several, view == "grid"), ""
+    if not q.get("day"):
+        if not by_day:
+            return out + (["<p>No entries yet.</p>"] if not problems else []), ""
+        head = ("<tr><th>Day</th><th>Students</th>"
+                + "".join(f"<th>{esc(s['label'])}</th>" for s in sections if several) + "<th>Entries</th></tr>")
+        body = ""
+        for day in sorted(by_day, reverse=True):
+            here = by_day[day]
+            per = "".join(f"<td>{len({e['key'] for e in here if e['section'] == s['label']}) or ''}</td>"
+                          for s in sections if several)
+            body += (f'<tr><td><a href="{base}&amp;day={day.isoformat()}">{esc(short_day(day))} {day.year}</a></td>'
+                     f"<td>{len({(e['section'], e['key']) for e in here})}</td>{per}<td>{len(here)}</td></tr>")
+        return out + [f'<table class="days">{head}{body}</table>'], ""
+    try:
+        on = dt.date.fromisoformat(q["day"])
+    except ValueError:
+        return out + ["<p class=\"bad\">That is not a day.</p>"], ""
+    written = sorted(by_day)
+    before, after = [d for d in written if d < on], [d for d in written if d > on]
+    nav = ('<p class="nav"><span>'
+           + (f'<a href="{base}&amp;day={before[-1].isoformat()}">&larr; {esc(short_day(before[-1]))}</a>'
+              if before else "") + f'</span><a href="{base}">Every day</a><span>'
+           + (f'<a href="{base}&amp;day={after[0].isoformat()}">{esc(short_day(after[0]))} &rarr;</a>'
+              if after else "") + "</span></p>")
+    today = by_day.get(on, [])
+    out.append(f"<h3>{on:%A}, {on.day} {on:%B %Y}</h3>" + nav
+               + (f"<p>{len({(e['section'], e['key']) for e in today})} students, {len(today)} entries.</p>"
+                  if today else ""))
+    for s in sections:
+        mine = sorted((e for e in today if e["section"] == s["label"]), key=lambda e: (e["key"], e["when"]))
+        if several:
+            out.append(f'<h2 class="part">{esc(s["label"])}</h2>')
+        people = {}
+        for e in mine:
+            people.setdefault((e["key"], e["name"]), []).append(e)
+        for (_, name), theirs in people.items():
+            uid = theirs[0]["uid"]
+            out.append(f'<h3 class="student" id="s{esc(uid)}"><a href="{base}&amp;student={esc(uid)}">'
+                       f'{esc(name)}</a> <span class="stamp">'
+                       f'{", ".join(f"{e["when"]:%H:%M}" for e in theirs)}</span></h3>')
+            for e in theirs:
+                stamp = f'<p class="stamp">{e["when"]:%H:%M}</p>' if len(theirs) > 1 else ""
+                out.append(f'<div class="entry">{stamp}{e["html"]}</div>')
+        missing = [name for key, name, _ in s["students"] if key not in {k for k, _ in people}]
+        if not people:
+            out.append("<p>No entries this day.</p>")
+        elif missing:
+            out.append(f'<p class="missing">No entry this day: {esc(", ".join(missing))}.</p>')
+    if today:
+        out.append(nav)
+    return out, ""
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     access = None      # an Access, behind Cloudflare Access; None on one's own machine
 
     def log_message(self, *a):
         pass
 
-    def reply(self, code, body):
+    def reply(self, code, body, policy=None):
         data = body.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        if policy:
+            self.send_header("Content-Security-Policy", policy)
         self.send_header("Content-Length", str(len(data)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Frame-Options", "DENY")
@@ -1121,6 +1528,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         profile = next((p for p in profiles if p["name"] == q.get("as")), profiles[0])
         # A finished job's link to step 2: the shell it made the quiz in, and the course.
         copy = step_two(profile, q["copy"], q["shell"]) if q.get("copy") and q.get("shell") else None
+        if tab == "journal":
+            # The Journal shows what students wrote: its own form, and no script.
+            return self.reply(200, page(profiles, profile, tab, q), policy=JOURNAL_POLICY)
         self.reply(200, page(profiles, profile, tab, {"course": q.get("course", "")}, edit=q.get("edit"), copy=copy))
 
     def do_POST(self):
