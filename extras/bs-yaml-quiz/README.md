@@ -62,6 +62,7 @@ question is:
 | `type` | `SA` short answer, `MC` multiple choice, `WR` written response, `TF` true or false, `MS` multi-select, `M` matching, `O` ordering, and `MSA`, a short answer with several blanks, which the CSV cannot carry whole: see [Several blanks](#several-blanks). |
 | `text` | The question, in Markdown; below. |
 | `points` | What it is worth. 1 when left out. |
+| `bonus` | `true` makes it a bonus question in the quiz: its points are not in what the quiz is out of. The CSV cannot carry it: see [Bonus questions](#bonus-questions). |
 | `answers` | `SA`: every spelling that counts, one per line. D2L compares strings, so a right answer in a spelling not listed here is marked wrong. Casing does not matter: short answers are case-insensitive by default. `- 50: half right` gives a spelling partial credit, and `regexp: true` beside it makes it a regular expression. |
 | `blanks` | `MSA`: two or more, in order, each a `prompt:` and its `answers:`, which are as `SA`'s. |
 | `width`, `rows` | `SA`, `MSA`: the input box, 40 wide and 1 row when left out. `width: null` leaves the box out. |
@@ -246,6 +247,40 @@ before *Add Existing*, or afterwards in the quiz's copies too:
 [`../bs-drive/`](../bs-drive/README.md). `setup-quiz --go` runs it between the
 import and *Add Existing*, and `setup-quiz --check` reads each quiz question's
 setting back.
+
+## Bonus questions
+
+A question that says `bonus: true` is a bonus question in the quiz: its points
+are left out of what the quiz is out of, so a student who has it right scores
+past the total, and one who has it wrong loses nothing.
+
+```yaml
+- title: Q9 Two rounds
+  type: SA
+  bonus: true
+  points: 1
+  text: After two rounds of the loop, what does `sum` hold?
+  answers: [7, seven]
+```
+
+Bonus belongs to the question in a quiz, not in the Question Library, so the
+CSV has no row for it and is the same with the key or without it. **`setup-quiz
+--go` sets it** once *Add Existing* has put the questions in the quiz, through
+the activities API the quiz editor uses, with no browser; `setup-quiz --check`
+reads each one back. For a quiz that already holds its questions:
+
+    brightspace.py bonus 240 'Quiz 9'              lists the quiz's questions, bonus marked, and its total
+    brightspace.py bonus 240 'Quiz 9' quiz.yml     what the file would change
+    brightspace.py bonus 240 'Quiz 9' quiz.yml --go
+
+Every titled question in the file is made as it says, bonus or not; a question
+in the quiz that the file does not name is left alone. The summary `setup-quiz`
+prints gives the total without the bonus points, and the bonus beside it.
+
+**A score past the total needs a grade item that can exceed its maximum**,
+*Can Exceed* on the item, or so Brightspace's documentation has it; not yet
+measured here. `--check` adds a row for it when the file has a bonus question,
+and a quiz with none never needs it.
 
 ## Where it goes on Brightspace
 

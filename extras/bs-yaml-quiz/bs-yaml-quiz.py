@@ -61,7 +61,7 @@ TYPES = ("MC", "SA", "WR", "TF", "MS", "M", "O")     # what the CSV carries
 YAML_TYPES = TYPES + ("MSA",)
 # A question's keys, in the order they are written to the YAML. A question has
 # exactly one of text (Markdown), html (as it goes in) and plain_text (no HTML).
-KEYS = ("title", "type", "id", "points", "difficulty", "image", "scoring",
+KEYS = ("title", "type", "id", "points", "bonus", "difficulty", "image", "scoring",
         "text", "html", "plain_text", "initial_text", "answer_key", "attachments", "answers", "blanks", "width",
         "rows", "options", "shuffle", "correct", "weights", "true_feedback", "false_feedback", "choices",
         "matches", "items", "hint", "feedback")
@@ -70,7 +70,7 @@ OWN = {"MC": {"options", "shuffle"}, "MS": {"options", "scoring", "shuffle"}, "S
        "MSA": {"blanks", "width", "rows"}, "WR": {"initial_text", "answer_key", "attachments"},
        "TF": {"correct", "weights", "true_feedback", "false_feedback"},
        "M": {"choices", "matches", "scoring"}, "O": {"items", "scoring"}}
-COMMON = {"title", "type", "id", "points", "difficulty", "image", "hint", "feedback", *TEXTS}
+COMMON = {"title", "type", "id", "points", "bonus", "difficulty", "image", "hint", "feedback", *TEXTS}
 POINTS, WIDTH, ROWS = "1", "40", "1"   # what a question carries when it names none
 NONE = ("null", "~", "")
 NUMBER = re.compile(r"-?\d+(\.\d+)?")
@@ -518,6 +518,7 @@ def question_rows(q, where, msa_as_sa=False):
     else:
         rows.append(["QuestionText", plain(q["plain_text"], where, "plain_text"), ""])
     rows.append(["Points", number(q.get("points", POINTS), where, "points")])
+    truth(q.get("bonus", "false"), where, "bonus")     # the quiz's to set, not the library's: see bonuses
     if "difficulty" in q:
         rows.append(["Difficulty", number(q["difficulty"], where, "difficulty")])
     for key, name in (("image", "Image"), ("scoring", "Scoring"),
@@ -637,6 +638,24 @@ def attached(data, where):
             title = q.get("title")
             at = f"{where}, question {n}" + (f" ({title})" if title else "")
             out.append((n, title, truth(q.get("attachments", "false"), at, "attachments")))
+    return out
+
+
+# A bonus question is a property of the question in a quiz, not in the Question
+# Library: its points are not counted in what the quiz is out of, so a student
+# who has it right scores past the total. The CSV has no row for it, and the
+# quiz editor's Bonus toggle, which brightspace.py's bonus command and
+# setup-quiz --go send through the activities API, sets it once the question
+# is in the quiz.
+def bonuses(data, where):
+    """[(number, title, whether it is a bonus question)] for every question, in
+    the file's order. Off unless it says bonus: true."""
+    out = []
+    for n, q in enumerate(data["questions"], 1):
+        if isinstance(q, dict):
+            title = q.get("title")
+            at = f"{where}, question {n}" + (f" ({title})" if title else "")
+            out.append((n, title, truth(q.get("bonus", "false"), at, "bonus")))
     return out
 
 

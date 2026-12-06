@@ -360,6 +360,18 @@ yml("mcatt.yml", ATT.replace("  type: MC\n", "  type: MC\n  attachments: true\n"
 run("mcatt.yml", ok=False)
 check("an untitled question is named by its number",
       bq.shuffle_steps(bq.load(SHUF.replace("- title: One\n  type", "- type")), "x")[1] == "  question 1")
+# --- bonus questions: the quiz's, never the CSV's ------------------------------------------
+BON = ("questions:\n- title: Main\n  type: SA\n  points: 2\n  text: Say.\n  answers: [x]\n"
+       "- title: Extra\n  type: MC\n  bonus: true\n  text: Pick.\n  options:\n  - 100: a\n  - 0: b\n")
+yml("bon.yml", BON)
+run("bon.yml")
+yml("nobon.yml", BON.replace("  bonus: true\n", ""))
+run("nobon.yml")
+check("bonus never reaches the CSV", (tmp / "bon.csv").read_bytes() == (tmp / "nobon.csv").read_bytes())
+check("bonuses: every question, off unless it says bonus: true",
+      bq.bonuses(bq.load(BON), "x") == [(1, "Main", False), (2, "Extra", True)], bq.bonuses(bq.load(BON), "x"))
+yml("badbon.yml", BON.replace("bonus: true", "bonus: maybe"))
+run("badbon.yml", ok=False, has=["bonus is true or false"])
 yml("all-off.yml", SHUF.replace("  type: MC\n  text", "  type: MC\n  shuffle: false\n  text")
                        .replace("  type: MS\n", "  type: MS\n  shuffle: no\n"))
 run("all-off.yml", lacks=["Randomize"])

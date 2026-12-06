@@ -40,6 +40,7 @@ Python 3.11 or newer; the suite runs on 3.11 and 3.13.
     ./brightspace.py quizzes 240            each quiz with how many took one attempt and two
     ./brightspace.py quiz 240 'Midterm Part 1'   one quiz's settings, IP restriction included
     ./brightspace.py views 240 'Quiz 9'          what students see of an attempt, as a quiz file's YAML
+    ./brightspace.py bonus 240 'Quiz 9' [FILE --go]   its bonus questions; with a quiz file, set from its bonus: keys
     ./brightspace.py classlist 240
     ./brightspace.py announcements 240
     ./brightspace.py delete-announcement 240 'Class 9, Closing Journal' [--go]
@@ -742,7 +743,12 @@ own host, `https://<tenant>.quizzes.api.brightspace.com/<ou>/quizzes/<id>/submis
 in Siren, each setting an action of its own, and `views` and `setup-quiz` do the
 same with a bearer token minted from the session, whose claims name the tenant.
 Unofficial, like the token; a PATCH lands at once, with no working copy to save
-(tried on a Devshell quiz, 2026-11-26). **Special access, the header and footer, LockDown Browser and the
+(tried on a Devshell quiz, 2026-11-26). **Bonus questions are a command too**:
+Valence reads a quiz question's `Bonus` and cannot write it, and the quiz
+editor flips it through the activities API, a `toggle-bonus` action on the
+quiz's question collection, reached from the quiz by its links; `bonus` and
+`setup-quiz` send the same, the form read off the editor's own script, and
+read `Bonus` back (tried on a Devshell quiz, 2026-12-04). **Special access, the header and footer, LockDown Browser and the
 visibility switch are a command even so**: [`extras/bs-drive/`](extras/bs-drive/README.md)
 fills the editor's own forms in a headless browser with this tool's session,
 and reads each setting back. *Link attachments* on a folder are read-only: the documentation lists
