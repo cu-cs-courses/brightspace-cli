@@ -378,6 +378,22 @@ yml("all-off.yml", SHUF.replace("  type: MC\n  text", "  type: MC\n  shuffle: fa
                        .replace("  type: MS\n", "  type: MS\n  shuffle: no\n"))
 run("all-off.yml", lacks=["Randomize"])
 
+# --- a written response's box size: the editor's, never the CSV's ---------------------------
+SIZE = ("questions:\n- title: Essay\n  type: WR\n  size: essay\n  text: Write.\n"
+        "- title: Note\n  type: WR\n  size: Sentence\n  text: Write.\n"
+        "- title: Plain\n  type: WR\n  text: Write.\n")
+yml("size.yml", SIZE)
+run("size.yml", has=["Custom Response Box Size on each of\n  Essay: essay\n  Note: sentence\n"], lacks=["  Plain"])
+yml("nosize.yml", SIZE.replace("  size: essay\n", "").replace("  size: Sentence\n", ""))
+run("nosize.yml", lacks=["Custom Response Box Size"])
+check("size never reaches the CSV", (tmp / "size.csv").read_bytes() == (tmp / "nosize.csv").read_bytes())
+check("sized: the WR questions that say size, as rows",
+      bq.sized(bq.load(SIZE), "x") == [(1, "Essay", "30"), (2, "Note", "5")], bq.sized(bq.load(SIZE), "x"))
+yml("badsize.yml", SIZE.replace("size: essay", "size: huge"))
+run("badsize.yml", ok=False, has=["size is sentence, paragraph or essay"])
+yml("sasize.yml", "questions:\n- type: SA\n  size: essay\n  text: x\n  answers: [x]\n")
+run("sasize.yml", ok=False)
+
 # --- a fence naming its language: Brightspace's own code block, copyable -------------------
 CODE = ("questions:\n- title: Copy\n  type: WR\n  text: |\n    Copy:\n\n    ```python\n"
         "    def f(x):\n        if x < 3:\n            return \"a & b\"\n    ```\n")

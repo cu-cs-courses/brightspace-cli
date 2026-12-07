@@ -74,6 +74,7 @@ question is:
 | `scoring` | `MS`, `M`, `O`: D2L's scoring rule, such as `RightAnswers` or `EquallyWeighted`. |
 | `initial_text`, `answer_key` | `WR`: what the box starts with, and the grader's key. |
 | `attachments` | `WR`: `true` lets a student attach files to the answer, an exam's zip, say; left out, they cannot. The CSV cannot carry it, so it is set in the Question Library after the import: [`bs-drive.py attachments`](../bs-drive/README.md), which `setup-quiz --go` runs. |
+| `size` | `WR`: the answer box's height, the editor's *Custom Response Box Size*: `sentence` (5 rows), `paragraph` (15) or `essay` (30), for a program or anything long. Left out, as Brightspace makes it, which after an import is about a paragraph. The CSV cannot carry it, so it is set in the Question Library after the import, by [`bs-drive.py size`](../bs-drive/README.md), which `setup-quiz --go` runs; a question already in a quiz is changed there too. |
 | `id`, `difficulty`, `image`, `hint`, `feedback` | D2L's own rows of those names. |
 
 **A list repeated between questions is written once,** with a YAML anchor:

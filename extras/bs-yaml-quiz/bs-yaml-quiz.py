@@ -62,12 +62,12 @@ YAML_TYPES = TYPES + ("MSA",)
 # A question's keys, in the order they are written to the YAML. A question has
 # exactly one of text (Markdown), html (as it goes in) and plain_text (no HTML).
 KEYS = ("title", "type", "id", "points", "bonus", "difficulty", "image", "scoring",
-        "text", "html", "plain_text", "initial_text", "answer_key", "attachments", "answers", "blanks", "width",
+        "text", "html", "plain_text", "initial_text", "answer_key", "attachments", "size", "answers", "blanks", "width",
         "rows", "options", "shuffle", "correct", "weights", "true_feedback", "false_feedback", "choices",
         "matches", "items", "hint", "feedback")
 TEXTS = ("text", "html", "plain_text")
 OWN = {"MC": {"options", "shuffle"}, "MS": {"options", "scoring", "shuffle"}, "SA": {"answers", "width", "rows"},
-       "MSA": {"blanks", "width", "rows"}, "WR": {"initial_text", "answer_key", "attachments"},
+       "MSA": {"blanks", "width", "rows"}, "WR": {"initial_text", "answer_key", "attachments", "size"},
        "TF": {"correct", "weights", "true_feedback", "false_feedback"},
        "M": {"choices", "matches", "scoring"}, "O": {"items", "scoring"}}
 COMMON = {"title", "type", "id", "points", "bonus", "difficulty", "image", "hint", "feedback", *TEXTS}
@@ -563,6 +563,8 @@ def question_rows(q, where, msa_as_sa=False):
 
     if kind == "WR":
         truth(q.get("attachments", "false"), where, "attachments")     # the editor's to set: see attached
+        if "size" in q:
+            size_rows(q["size"], where)                                   # the editor's too: see sized
     if kind in ("SA", "MSA"):
         if kind == "SA":
             answers = spliced(q.get("answers"))
@@ -692,6 +694,39 @@ def bonuses(data, where):
             at = f"{where}, question {n}" + (f" ({title})" if title else "")
             out.append((n, title, truth(q.get("bonus", "false"), at, "bonus")))
     return out
+
+
+# A written response's box, the editor's "Custom Response Box Size": rows, as
+# its menu names them (read off the 120 Devshell's editor, 2026-12-07). The
+# import leaves it as it likes; Julia's final came out "about a paragraph".
+SIZES = {"sentence": "5", "paragraph": "15", "essay": "30"}
+
+
+def size_rows(value, where):
+    word = str(value).strip().lower()
+    if word not in SIZES:
+        raise Failed(f"{where}: size is sentence, paragraph or essay, not {value!r}")
+    return SIZES[word]
+
+
+def sized(data, where):
+    """[(number, title, rows)] for every WR question that says size:, in the
+    file's order: what bs-drive's size verb makes the library hold."""
+    out = []
+    for n, q in enumerate(data["questions"], 1):
+        if isinstance(q, dict) and q.get("type") == "WR" and "size" in q:
+            title = q.get("title")
+            at = f"{where}, question {n}" + (f" ({title})" if title else "")
+            out.append((n, title, size_rows(q["size"], at)))
+    return out
+
+
+def size_steps(data, where):
+    """The WR questions whose box size is set, as a run prints them."""
+    names = {v: k for k, v in SIZES.items()}
+    on = [f"  {t or f'question {n}'}: {names[r]}" for n, t, r in sized(data, where)]
+    return (["Then by hand, in the Question Library after the import, since the CSV cannot carry it: "
+             "Custom Response Box Size on each of"] + on) if on else []
 
 
 def attachment_steps(data, where):
@@ -1052,7 +1087,8 @@ def main(argv=None):
                 with open(dest, "w", encoding="utf-8", newline="") as f:
                     f.write(text)
                 print(f"wrote {dest}: {len(data['questions'])} questions")
-                for line in msa_steps(data, str(src)) + shuffle_steps(data, str(src)) + attachment_steps(data, str(src)):
+                for line in (msa_steps(data, str(src)) + shuffle_steps(data, str(src))
+                             + attachment_steps(data, str(src)) + size_steps(data, str(src))):
                     print(line)
             elif src.suffix == ".csv":
                 dest = pathlib.Path(args.output) if args.output else src.with_suffix(".yml")

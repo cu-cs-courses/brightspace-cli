@@ -1390,6 +1390,10 @@ def verb_blanks(a):
 SHUFFLE = "findAll(e => e.tagName === 'INPUT' && e.name === 'question.choiceInteraction.shuffle')"
 # A written response's "Allow learners to insert images and add attachments".
 ATTACH = "findAll(e => e.tagName === 'INPUT' && e.name === 'question.extendedTextInteraction.enableFileUpload')"
+# A written response's "Custom Response Box Size": a menu of rows, 5 for a
+# sentence, 15 for a paragraph and 30 for an essay (120 Devshell, 2026-12-07).
+SIZE = "findAll(e => e.tagName === 'SELECT' && e.name === 'question.extendedTextInteraction.extension.responseBoxSize.rows')"
+SIZE_NAMES = {"5": "a sentence", "15": "a paragraph", "30": "an essay"}
 
 
 def wait_for(p, js, secs=30):
@@ -1530,6 +1534,72 @@ def set_boxes(a, want, box, what, on_word, off_word, field, types):
                 print(f"  checked on the server: {title} in {name}, "
                       + ("missing" if got is None else on_word if got else off_word)
                       + ("" if got == on else ", NOT as the file has it"))
+    if bad:
+        sys.exit(1)
+
+
+def size_state(p, title):
+    """Open title from the section's list and read its box size, rows as text,
+    or None when the editor shows no such menu."""
+    p.click("a", title, settle=2)
+    got = wait_for(p, f"(() => {{ const es = {SIZE}; return es.length ? [es[0].value] : null; }})()")
+    return got[0] if got else None
+
+
+def verb_size(a):
+    """Every WR question's "Custom Response Box Size" that its quiz file names,
+    size: sentence, paragraph or essay; the others are left as they are. The
+    import leaves the box about a paragraph, too small for a program (Julia's
+    final, 2026-12-07). A question already in a quiz is changed there too."""
+    yq = yaml_quiz()
+    try:
+        want = yq.sized(yq.load(pathlib.Path(a.file).read_text()), a.file)
+    except yq.Failed as e:
+        sys.exit(str(e))
+    if not want:
+        sys.exit(f"{a.file} has no WR question that says size:")
+    untitled = [str(n) for n, t, _ in want if not t]
+    if untitled:
+        sys.exit(f"{a.file}: question {', '.join(untitled)} has no title, which is how the library finds it")
+    ou = org_unit(a.course)
+    b, p = library(ou, a.section)
+    changed = []
+    try:
+        names = [r["name"] for r in p.js(ROWS) if r["type"] != "-"]
+        bad = [t for _, t, _ in want if names.count(t) != 1]
+        if bad:
+            sys.exit(f"{a.section!r} does not hold exactly one of each: {'; '.join(bad)}; import it first, once")
+        for _, title, rows in want:
+            have = size_state(p, title)
+            if have is None:
+                sys.exit(f"{title}: the editor shows no Custom Response Box Size")
+            print(f"{title}: {SIZE_NAMES.get(have, have + ' rows')}"
+                  + ("" if have == rows else f"; the file has it {SIZE_NAMES[rows]}"))
+            if have == rows or not a.go:
+                back_to_list(b, p, title); continue
+            p.js(f"(() => {{ const e = {SIZE}[0]; e.value = {json.dumps(rows)}; "
+                 "e.dispatchEvent(new Event('input', {bubbles: true})); "
+                 "e.dispatchEvent(new Event('change', {bubbles: true})); })()")
+            time.sleep(1)
+            if p.js(f"{SIZE}[0].value") != rows:
+                sys.exit(f"{title}: the menu did not change; nothing saved")
+            changed.append((title, rows, save_question(b, p, title)))
+    finally:
+        b.close()
+    if not changed:
+        print("nothing written" + ("" if a.go else "; add --go")); return
+    b, p = library(ou, a.section)
+    bad = False
+    try:
+        for title, rows, quizzes in changed:
+            got = size_state(p, title)
+            back_to_list(b, p, title)
+            bad |= got != rows
+            print(f"  checked on the server: {title}, {SIZE_NAMES.get(got, got)}"
+                  + ("" if got == rows else ", NOT as the file has it")
+                  + (f"; saved to its copies in {'; '.join(quizzes)} too" if quizzes else ""))
+    finally:
+        b.close()
     if bad:
         sys.exit(1)
 
@@ -1758,6 +1828,9 @@ def main():
     s.add_argument("course"); s.add_argument("file", help="the quiz's YAML; an MC or MS question is shuffled unless it says shuffle: false")
     s.add_argument("--section", required=True, help="the section the questions were imported into")
     s.add_argument("--go", action="store_true"); s.set_defaults(fn=verb_shuffle)
+    s = sub.add_parser("size", help="each WR question's Custom Response Box Size that its quiz YAML names")
+    s.add_argument("course"); s.add_argument("file"); s.add_argument("--section", required=True)
+    s.add_argument("--go", action="store_true"); s.set_defaults(fn=verb_size)
     s = sub.add_parser("attachments", help="each WR question's Allow learners to insert images and add attachments, as its quiz YAML has it")
     s.add_argument("course"); s.add_argument("file", help="the quiz's YAML; a WR question takes attachments if it says attachments: true")
     s.add_argument("--section", required=True, help="the section the questions were imported into")

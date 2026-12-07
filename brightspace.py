@@ -4121,6 +4121,7 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
             shuffle = fmt.shuffled(data, str(path))
             attach = fmt.attached(data, str(path))
             bonus = fmt.bonuses(data, str(path))
+            size = fmt.sized(data, str(path))
         except fmt.Failed as e:
             raise Failed(str(e))
         block = data.get("brightspace") or {}
@@ -4293,7 +4294,7 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
             except fmt.Failed as e:
                 raise Failed(str(e))
     plan |= {"path": path, "questions": None, "csv_state": None, "msa": [], "shuffle": [], "attach": [],
-             "bonus": [], "bonus_worth": 0, "csv_text": csv_text}
+             "bonus": [], "bonus_worth": 0, "size": [], "csv_text": csv_text}
     if path:
         csv_path = path.with_suffix(".csv")
         have = csv_path.read_bytes().decode("utf-8") if csv_path.exists() else None
@@ -4301,7 +4302,7 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
         on = {n for n, _, b in bonus if b}
         points = [(n in on, float(q.get("points", fmt.POINTS))) for n, q in enumerate(data["questions"], 1)]
         plan |= {"csv": csv_path, "questions": len(data["questions"]), "msa": msa, "shuffle": shuffle, "attach": attach,
-                 "bonus": bonus, "worth": sum(x for b, x in points if not b),
+                 "bonus": bonus, "size": size, "worth": sum(x for b, x in points if not b),
                  "bonus_worth": sum(x for b, x in points if b),
                  "csv_state": None if have is None else "current" if have == csv_text else "stale"}
     return plan
@@ -4409,6 +4410,10 @@ def quiz_remainder(plan, template, shown, done=()):
         if on:
             steps.append("Question Library -> each of these -> Allow learners to insert images and add "
                          "attachments, which the CSV cannot carry:\n" + "\n".join("    " + t for t in on))
+        if plan["size"]:
+            word = {"5": "just a sentence", "15": "about a paragraph", "30": "expecting an essay"}
+            steps.append("Question Library -> each of these -> Custom Response Box Size, which the CSV cannot "
+                         "carry:\n" + "\n".join(f"    {t or f'question {n}'}: {word[r]}" for n, t, r in plan["size"]))
         steps.append(f"{plan['name']} -> Add Existing -> the {plan['questions']} questions it imported.")
         on = [t or f"question {n}" for n, t, b in plan["bonus"] if b]
         if on:
@@ -4808,6 +4813,9 @@ def drive_steps(plan, ou):
         # box is not in the CSV; ticked here, before Add Existing, the quiz's copy has it.
         if any(on for _, _, on in plan["attach"]):
             steps.append(("questions", ["attachments", str(ou), str(plan["path"]), "--section", section, "--go"]))
+        # A written response's box size, which the CSV cannot carry either (2026-12-07).
+        if plan["size"]:
+            steps.append(("questions", ["size", str(ou), str(plan["path"]), "--section", section, "--go"]))
         steps.append(("questions", ["add", str(ou), plan["name"], str(plan["csv"]), "--section", section, "--go"]))
     if "header" in plan or "footer" in plan:
         steps.append(("header", ["header", str(ou), plan["name"], "--go"]
@@ -5027,7 +5035,8 @@ def cmd_setup_quiz(args):
                     failed = "bonus"
                     break
         if failed:
-            done.discard("questions" if failed in ("import", "blanks", "shuffle", "add", "bonus") else failed)
+            done.discard("questions" if failed in ("import", "blanks", "shuffle", "attachments", "size", "add", "bonus")
+                         else failed)
             print(f"\n{'bs-drive' if failed != 'bonus' else 'setup-quiz'} stopped at {failed}; "
                   "what it did before that is in place and read back.")
         elif as_flag(plan.get("visible")) and plan["path"] and made:
