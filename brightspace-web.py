@@ -1088,8 +1088,21 @@ def result(verdict, good, line, output, extra=""):
 # an allowlist (journal_clean) and the tab forbids every script but the one
 # handler the header's session picker uses (JOURNAL_POLICY).
 
-JOURNAL_FRESH = 60          # seconds a read of a folder answers for
+# How long each read answers for, in seconds. A reload in class is to show
+# what was just handed in (Artem, 2026-12-06), so the entries are read again
+# after ten seconds; an announcement after a minute, since a prompt may go out
+# mid-class; the folders, the classlist and the sections hold still all period.
+JOURNAL_ENTRIES, JOURNAL_NEWS, JOURNAL_STILL = 10, 60, 600
 JOURNAL_CACHE, JOURNAL_LOCKS, JOURNAL_LOCK = {}, {}, threading.Lock()
+
+
+def journal_kept(key, seconds, fetch):
+    """What fetch() gave for key, read again once it is seconds old."""
+    held = JOURNAL_CACHE.get(key)
+    if not held or time.time() - held[0] > seconds:
+        held = (time.time(), fetch())
+        JOURNAL_CACHE[key] = held
+    return held[1]
 
 # Brightspace's editor makes these, counted over 120's 550 entries on
 # 2026-12-06, and none of them can run anything.
@@ -1120,6 +1133,12 @@ h3.student { font-size: 1.05rem; margin: 1.2rem 0 .2rem; }
 .days th:first-child { text-align: left; }
 .missing { color: var(--muted); font-size: .9rem; }
 .views { margin: .2rem 0 1rem; }
+h3.write { font-size: 1.05rem; margin: 1.8rem 0 .4rem; padding-top: .8rem; border-top: 1px solid var(--line); }
+h4.student { font-size: 1rem; margin: 1rem 0 .2rem; }
+.prompt { background: var(--box); border: 1px solid var(--line); border-radius: 8px; padding: .3rem 1rem;
+          margin: .3rem 0 1rem; }
+.prompt h1, .prompt h2, .prompt h3 { font-size: 1rem; margin: .5rem 0 .3rem; }
+.days td.writes { text-align: left; white-space: normal; font-size: .85rem; color: var(--muted); }
 .wide { overflow-x: auto; }
 table.grid { width: auto; font-size: .85rem; }
 table.grid th, table.grid td { text-align: center; padding: .2rem .35rem; border-top: 1px solid var(--line); }
@@ -1223,7 +1242,8 @@ def journal_read(profile, labels, want=None):
         for label in labels:
             try:
                 ou = B.course_site(label, profile["courses"]).ou
-                fs = B.folders(s, ou)
+                me = profile["session"]
+                fs = journal_kept(("folders", me, ou), JOURNAL_STILL, lambda: B.folders(s, ou))
                 if want:
                     hits = [f for f in fs if f["Name"].strip().lower() == want.strip().lower()]
                 else:
@@ -1231,24 +1251,32 @@ def journal_read(profile, labels, want=None):
                 if len(hits) != 1:
                     raise JournalPick(label, fs, want, len(hits))
                 folder = hits[0]
-                key = (profile["session"], ou, folder["Id"])
-                held = JOURNAL_CACHE.get(key)
-                if not held or time.time() - held[0] > JOURNAL_FRESH:
-                    roster = s.api(f"/d2l/api/le/{le}/{ou}/classlist/")
+                def maybe(path):
                     try:
-                        # One Brightspace course may hold several sections, 100's
-                        # 01 and 99 (2026-12-06); each lists its students.
-                        parts = s.api(f"/d2l/api/lp/{lp}/{ou}/sections/") or []
+                        return s.api(path) or []
                     except B.Failed:
-                        parts = []
-                    held = (time.time(), B.entries(s, ou, folder["Id"]), roster, parts)
-                    JOURNAL_CACHE[key] = held
+                        return []
+                got = journal_kept(("entries", me, ou, folder["Id"]), JOURNAL_ENTRIES,
+                                   lambda: B.entries(s, ou, folder["Id"]))
+                roster = journal_kept(("classlist", me, ou), JOURNAL_STILL,
+                                      lambda: s.api(f"/d2l/api/le/{le}/{ou}/classlist/"))
+                # One Brightspace course may hold several sections, 100's 01 and
+                # 99 (2026-12-06); each lists its students.
+                parts = journal_kept(("sections", me, ou), JOURNAL_STILL,
+                                     lambda: maybe(f"/d2l/api/lp/{lp}/{ou}/sections/"))
+                news = journal_kept(("news", me, ou), JOURNAL_NEWS, lambda: maybe(f"/d2l/api/le/{le}/{ou}/news/"))
             except JournalPick:
                 raise
             except (B.Failed, B.NotLoggedIn, OSError, ValueError) as e:
                 problems.append(f"{label}: {e}")
                 continue
-            _, got, roster, parts = held
+            # The prompts that went out as announcements: published, and named
+            # for the Journal, Class 27, Closing Journal (Artem's, 2026-12-06).
+            notes = sorted(({"when": B.local_dt(n.get("StartDate")),
+                             "title": re.sub(r"^\s*Class\s+\d+\s*,\s*", "", n.get("Title") or "").strip(),
+                             "html": journal_clean((n.get("Body") or {}).get("Html") or "")}
+                            for n in news if n.get("IsPublished") and n.get("StartDate")
+                            and "journal" in (n.get("Title") or "").lower()), key=lambda n: n["when"])
             people = {str(p.get("Identifier")): p for p in roster}
             # Who is in which section, when the course has more than one: a
             # section is named by its number, CMSC-100-99-Fall 2026 is 99.
@@ -1281,14 +1309,14 @@ def journal_read(profile, labels, want=None):
             learners = [p for p in roster
                         if re.search(r"student|learner", p.get("ClasslistRoleDisplayName") or "", re.I)]
             if not where:
-                sections.append({"label": label, "folder": folder["Name"],
+                sections.append({"label": label, "folder": folder["Name"], "notes": notes,
                                  "students": sorted((key_of(p), name_of(p), str(p.get("Identifier")))
                                                     for p in learners)})
                 continue
             stray = any(where.get(str(p.get("Identifier"))) is None for p in learners) or any(
                 str(uid) not in where for _, _, uid, _ in got)
             for name in order + ([unplaced] if stray else []):
-                sections.append({"label": name, "folder": folder["Name"],
+                sections.append({"label": name, "folder": folder["Name"], "notes": notes,
                                  "students": sorted((key_of(p), name_of(p), str(p.get("Identifier")))
                                                     for p in learners
                                                     if where.get(str(p.get("Identifier")), unplaced) == name)})
@@ -1305,6 +1333,41 @@ class JournalPick(Exception):
 
 def short_day(day):
     return f"{day:%a} {day.day} {day:%b}"
+
+
+JOURNAL_GAP = dt.timedelta(minutes=10)     # a pause this long starts a new write
+JOURNAL_LEAD = dt.timedelta(minutes=20)    # how long before a write its prompt may have gone out
+
+
+def journal_writes(mine, notes):
+    """One section's entries on one day, as the writes they came in: runs of
+    entries with no pause of JOURNAL_GAP between them, oldest first. Each is a
+    dict of start, end, entries and its prompt, the announcement that went out
+    in the JOURNAL_LEAD before it or during it, or None: a prediction never
+    announced. Each announcement is one write's at most; those of the day that
+    no write took come back too, as (writes, unanswered)."""
+    writes = []
+    for e in sorted(mine, key=lambda e: e["when"]):
+        if writes and e["when"] - writes[-1]["end"] < JOURNAL_GAP:
+            writes[-1]["entries"].append(e)
+            writes[-1]["end"] = e["when"]
+        else:
+            writes.append({"start": e["when"], "end": e["when"], "entries": [e], "prompt": None})
+    day = writes[0]["start"].date() if writes else None
+    left = [n for n in notes if day and n["when"].date() == day]
+    for w in writes:
+        near = [n for n in left if w["start"] - JOURNAL_LEAD <= n["when"] <= w["end"]]
+        if near:
+            # the last that went out before it began, or else the first during it
+            before = [n for n in near if n["when"] <= w["start"]]
+            w["prompt"] = before[-1] if before else near[0]
+            left.remove(w["prompt"])
+    return writes, left
+
+
+def write_title(w):
+    span = f'{w["start"]:%H:%M}' + (f'–{w["end"]:%H:%M}' if w["end"] - w["start"] >= dt.timedelta(minutes=1) else "")
+    return (f'{w["prompt"]["title"]}, written {span}' if w["prompt"] else f"Written {span}, no announcement")
 
 
 def journal_roll(entries, sections):
@@ -1385,9 +1448,14 @@ def journal_student(entries, sections, uid, base, several):
     for d in days:
         out.append(f'<h3 class="student"><a href="{base}&amp;day={d.isoformat()}#s{esc(uid)}">'
                    f"{d:%A}, {d.day} {d:%B %Y}</a></h3>")
-        mine = sorted((e for e in theirs if e["day"] == d), key=lambda e: e["when"])
-        for e in mine:
-            out.append(f'<div class="entry"><p class="stamp">{e["when"]:%H:%M}</p>{e["html"]}</div>')
+        writes, _ = journal_writes([e for e in entries if e["section"] == s["label"] and e["day"] == d],
+                                   s.get("notes") or [])
+        for w in writes:
+            for e in w["entries"]:
+                if e["uid"] == uid:
+                    out.append(f'<div class="entry"><p class="stamp">{esc(write_title(w))}'
+                               + (f' &middot; {e["when"]:%H:%M}' if len(w["entries"]) > 1 else "")
+                               + f'</p>{e["html"]}</div>')
     if days:
         out.append(nav)
     return out
@@ -1428,7 +1496,7 @@ def journal_part(profile, rows, q):
     folders = sorted({s["folder"] for s in sections})
     out.append(f'<h2 class="part">The Journal in {esc(course)}</h2>'
                + (f'<p class="hint">The folder <em>{esc(", ".join(folders))}</em>, read at '
-                  f"{time.strftime('%H:%M')}, at most a minute old.</p>" if folders else "")
+                  f"{time.strftime('%H:%M:%S')}; a reload reads it again after ten seconds.</p>" if folders else "")
                + "".join(f'<p class="bad">{esc(p)}</p>' for p in problems))
     by_day = {}
     for e in entries:
@@ -1448,14 +1516,20 @@ def journal_part(profile, rows, q):
         if not by_day:
             return out + (["<p>No entries yet.</p>"] if not problems else []), ""
         head = ("<tr><th>Day</th><th>Students</th>"
-                + "".join(f"<th>{esc(s['label'])}</th>" for s in sections if several) + "<th>Entries</th></tr>")
+                + "".join(f"<th>{esc(s['label'])}</th>" for s in sections if several)
+                + "<th>Entries</th><th>Writes</th></tr>")
         body = ""
         for day in sorted(by_day, reverse=True):
             here = by_day[day]
             per = "".join(f"<td>{len({e['key'] for e in here if e['section'] == s['label']}) or ''}</td>"
                           for s in sections if several)
+            said = []
+            for s in sections:
+                writes, _ = journal_writes([e for e in here if e["section"] == s["label"]], s.get("notes") or [])
+                said += [w["prompt"]["title"] if w["prompt"] else f'{w["start"]:%H:%M}' for w in writes]
             body += (f'<tr><td><a href="{base}&amp;day={day.isoformat()}">{esc(short_day(day))} {day.year}</a></td>'
-                     f"<td>{len({(e['section'], e['key']) for e in here})}</td>{per}<td>{len(here)}</td></tr>")
+                     f"<td>{len({(e['section'], e['key']) for e in here})}</td>{per}<td>{len(here)}</td>"
+                     f'<td class="writes">{esc(", ".join(dict.fromkeys(said)))}</td></tr>')
         return out + [f'<table class="days">{head}{body}</table>'], ""
     try:
         on = dt.date.fromisoformat(q["day"])
@@ -1472,26 +1546,40 @@ def journal_part(profile, rows, q):
     out.append(f"<h3>{on:%A}, {on.day} {on:%B %Y}</h3>" + nav
                + (f"<p>{len({(e['section'], e['key']) for e in today})} students, {len(today)} entries.</p>"
                   if today else ""))
+    anchored = set()
     for s in sections:
-        mine = sorted((e for e in today if e["section"] == s["label"]), key=lambda e: (e["key"], e["when"]))
+        mine = [e for e in today if e["section"] == s["label"]]
         if several:
             out.append(f'<h2 class="part">{esc(s["label"])}</h2>')
-        people = {}
-        for e in mine:
-            people.setdefault((e["key"], e["name"]), []).append(e)
-        for (_, name), theirs in people.items():
-            uid = theirs[0]["uid"]
-            out.append(f'<h3 class="student" id="s{esc(uid)}"><a href="{base}&amp;student={esc(uid)}">'
-                       f'{esc(name)}</a> <span class="stamp">'
-                       f'{", ".join(f"{e["when"]:%H:%M}" for e in theirs)}</span></h3>')
-            for e in theirs:
-                stamp = f'<p class="stamp">{e["when"]:%H:%M}</p>' if len(theirs) > 1 else ""
-                out.append(f'<div class="entry">{stamp}{e["html"]}</div>')
-        missing = [name for key, name, _ in s["students"] if key not in {k for k, _ in people}]
-        if not people:
+        writes, unanswered = journal_writes(mine, s.get("notes") or [])
+        if not writes:
             out.append("<p>No entries this day.</p>")
-        elif missing:
-            out.append(f'<p class="missing">No entry this day: {esc(", ".join(missing))}.</p>')
+        for w in writes:
+            people = {}
+            for e in sorted(w["entries"], key=lambda e: (e["key"], e["when"])):
+                people.setdefault((e["key"], e["name"]), []).append(e)
+            n = len(people)
+            out.append(f'<h3 class="write">{esc(write_title(w))} <span class="stamp">{n} student{"s" * (n != 1)}'
+                       + (f', {len(w["entries"])} entries' if len(w["entries"]) > n else "") + "</span></h3>")
+            if w["prompt"]:
+                out.append(f'<div class="prompt"><p class="stamp">Posted {w["prompt"]["when"]:%H:%M}</p>'
+                           f'{w["prompt"]["html"]}</div>')
+            for (_, name), theirs in people.items():
+                uid = theirs[0]["uid"]
+                mark = "" if uid in anchored else f' id="s{esc(uid)}"'
+                anchored.add(uid)
+                out.append(f'<h4 class="student"{mark}><a href="{base}&amp;student={esc(uid)}">'
+                           f'{esc(name)}</a> <span class="stamp">'
+                           f'{", ".join(f"{e["when"]:%H:%M}" for e in theirs)}</span></h4>')
+                for e in theirs:
+                    out.append(f'<div class="entry">{e["html"]}</div>')
+            missing = [name for key, name, _ in s["students"] if key not in {k for k, _ in people}]
+            if missing:
+                out.append(f'<p class="missing">Not in this write: {esc(", ".join(missing))}.</p>')
+        for n in unanswered:
+            out.append(f'<h3 class="write">{esc(n["title"])}, posted {n["when"]:%H:%M} '
+                       '<span class="stamp">no entries near it</span></h3>'
+                       f'<div class="prompt">{n["html"]}</div>')
     if today:
         out.append(nav)
     return out, ""

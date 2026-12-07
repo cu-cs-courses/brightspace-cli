@@ -842,7 +842,18 @@ or several the page lists the course's folders to pick from, and the pick stays
 in the link. Students are grouped by section wherever there are several: the
 sections of one Brightspace course, as 100's 01 and 99, by who each section
 lists, and a name the quiz defaults give `sections:`, such as 115, whose
-sections are courses of their own. A folder is read once a minute at most.
+sections are courses of their own.
+
+A day comes as the **writes** it had: entries with no pause of ten minutes
+between them are one write, so an opener, a prediction and a close are three.
+Each write shows the prompt that went out for it, an announcement with
+*Journal* in its title posted in the twenty minutes before it or during it,
+and a write no announcement went out for, a prediction asked out loud, is
+headed by its time instead; who did not write is named under each. The days
+list names each day's writes, and a student's page labels each entry with its
+own. A reload in class shows what was just handed in: the entries are read
+again once they are ten seconds old, the announcements after a minute, the
+rest after ten.
 What a student wrote is HTML, shown on a page whose other tabs carry the token
 that presses their buttons, so it is rebuilt from a list of tags that only lay
 text out, and the tab's Content-Security-Policy runs no script but the session

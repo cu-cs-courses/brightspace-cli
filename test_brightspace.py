@@ -2188,6 +2188,29 @@ got_ = [(src, clean_(src), want) for src, want in cases_]
 bad_ = [(src, out, want) for src, out, want in got_ if out != want]
 print(("ok  " if not bad_ else "FAIL") + " the Journal's HTML cleaner", bad_ or len(cases_))
 fails += bool(bad_)
+# A day's entries as the writes they came in, each with the announcement
+# that went out just before it or during it, and a prediction with none.
+import datetime as dt_
+T_ = lambda h, m: dt_.datetime(2026, 11, 11, h, m)
+E_ = lambda h, m: {"when": T_(h, m), "uid": "1"}
+N_ = lambda h, m, title: {"when": T_(h, m), "title": title, "html": ""}
+writes_ = [
+    ([E_(14, 21), E_(14, 30), E_(14, 54), E_(14, 59), E_(15, 4), E_(15, 45)],
+     [N_(14, 10, "Opening Journal"), N_(15, 31, "Closing Journal")], ["Opening Journal", None, "Closing Journal"], []),
+    ([E_(15, 34), E_(15, 36)], [N_(15, 35, "Closing Journal")], ["Closing Journal"], []),
+    ([E_(13, 45)], [N_(12, 35, "Opening Journal")], [None], ["Opening Journal"]),
+    ([E_(9, 0), E_(9, 9)], [], [None], []),
+    ([E_(9, 0), E_(9, 10)], [], [None, None], []),
+    ([E_(14, 0), E_(14, 15)], [N_(13, 59, "Opening Journal")], ["Opening Journal", None], []),
+]
+bad_ = []
+for es_, notes_, want_, left_want_ in writes_:
+    ws_, left_ = web_.journal_writes(es_, notes_)
+    got_ = ([w["prompt"]["title"] if w["prompt"] else None for w in ws_], [n["title"] for n in left_])
+    if got_ != (want_, left_want_):
+        bad_.append(got_)
+print(("ok  " if not bad_ else "FAIL") + " the Journal's writes and their prompts", bad_ or len(writes_))
+fails += bool(bad_)
 policy_ = web_.JOURNAL_POLICY
 checks_ = ["default-src 'none'" in policy_, "'unsafe-inline'" not in policy_.split("script-src")[1],
            "onchange=\"" + web_.SWITCH + "\"" in web_.top([{"name": "a"}, {"name": "b"}], {"name": "a"}, "journal", "")]
