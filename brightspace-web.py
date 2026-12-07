@@ -387,7 +387,7 @@ REFUSED = """<!doctype html>
 # setup-quiz's and, but for the first two, a default: (key, label, what an
 # empty one means when the course's defaults say nothing).
 MAKE = [("name", "Name", ""), ("date", "Date", ""), ("start", "Opens", "a time, as 14:00"),
-        ("end", "Closes", "a time, as 15:29"),
+        ("end", "Closes", "a time, as 15:29"), ("due", "Due, later is late", "when it closes"),
         ("minutes", "Minutes", "the copied quiz's"), ("attempts", "Attempts", "1"),
         ("points", "Grade item out of", "the copied item's"), ("like", "Settings copied from", "previous"),
         ("like_course", "…a quiz in the course", "the one it is made in"),

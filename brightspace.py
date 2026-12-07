@@ -2427,11 +2427,19 @@ def cmd_set_quiz(args):
         changed["Password"] = args.password
     # A quiz's due date and its end are one moment, as new-quiz makes them: the
     # end of the class it runs in. Artem, 2026-10-19: "the due date for quizzes
-    # should be end of class."
+    # should be end of class." So --end moves the due date with it, unless the
+    # quiz's was a moment of its own, or --due gives one (2026-12-07).
     if args.start is not None:
         changed["StartDate"] = local_to_utc(args.start)
     if args.end is not None:
-        changed["EndDate"] = changed["DueDate"] = local_to_utc(args.end)
+        changed["EndDate"] = local_to_utc(args.end)
+        if before.get("DueDate") in (None, before.get("EndDate")):
+            changed["DueDate"] = changed["EndDate"]
+    if getattr(args, "due", None) is not None:
+        changed["DueDate"] = local_to_utc(args.due)
+    if changed.get("DueDate") and (changed.get("EndDate") or before.get("EndDate")) and \
+            changed["DueDate"] > (changed.get("EndDate") or before.get("EndDate")):
+        raise Failed("the due date would be after the quiz closes; give --end too, or an earlier --due")
     if args.calendar is not None:
         changed["DisplayInCalendar"] = args.calendar
     if args.special_access_only is not None:
@@ -2608,7 +2616,8 @@ def make_quiz(args, description=None, item_hint="--grade-item attaches one", tem
         "IsActive": bool(args.active),
         "StartDate": local_to_utc(args.start) if args.start else None,
         "EndDate": local_to_utc(args.end) if args.end else None,
-        "DueDate": local_to_utc(args.end) if args.end else None,
+        "DueDate": (local_to_utc(getattr(args, "due", None)) if getattr(args, "due", None) else
+                    local_to_utc(args.end) if args.end else None),
         "NumberOfAttemptsAllowed": attempts_allowed(args.attempts),
         "Password": args.password,
         "AutoExportToGrades": False,
@@ -2679,6 +2688,7 @@ def make_quiz(args, description=None, item_hint="--grade-item attaches one", tem
         ("name", args.name, back.get("Name")),
         ("start", payload["StartDate"], back.get("StartDate")),
         ("end", payload["EndDate"], back.get("EndDate")),
+        ("due", payload["DueDate"], back.get("DueDate")),
         ("attempts", "unlimited" if payload["NumberOfAttemptsAllowed"] is None
          else str(payload["NumberOfAttemptsAllowed"]), attempts_of(back)),
         ("questions shuffled", bool(payload.get("Shuffle")), bool(back.get("Shuffle"))),
@@ -3880,7 +3890,7 @@ def cmd_setup(args):
 # standard library.
 
 # A quiz's keys: its brightspace: block, and setup-quiz's flags of the same names.
-QUIZ_KEYS = ("course", "name", "date", "like", "start", "end", "minutes", "attempts", "ip", "password",
+QUIZ_KEYS = ("course", "name", "date", "like", "start", "end", "due", "minutes", "attempts", "ip", "password",
              "points", "grade_item", "description", "header", "footer", "shell", "calendar", "special_access_only",
              "lockdown", "lockdown_domains", "lockdown_password", "lockdown_lock_in", "lockdown_for_results",
              "lockdown_calculator", "monitor", "monitor_mode", "second_camera", "proctored_lab",
@@ -4070,7 +4080,7 @@ def check_default(key, value, at):
             raise Failed(f"{at} additional_views: is a list of views, each starting with - from:")
         for n, v in enumerate(value, 1):
             view_spec(v, f"{at} additional_views: view {n}:", True, "2000-01-01")
-    elif key in ("start", "end"):
+    elif key in ("start", "end", "due"):
         if not time_of_day(value):
             raise Failed(f"{at} {key}: is a time of day like 14:00, not {value!r}")
     elif key in TEXT_KEYS:
@@ -4219,7 +4229,7 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
                          "and lockdown: false turns LockDown Browser off")
         plan.setdefault("lockdown", "true")
     day = plan.get("date")
-    for key in ("start", "end"):
+    for key in ("start", "end", "due"):
         if key not in plan:
             continue
         clock = time_of_day(plan[key])
@@ -4231,6 +4241,14 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
             local_to_utc(plan[key])
         except Failed as e:
             raise Failed(f"{at} {key}: {e}")
+    # The due date is the end unless it says otherwise: due before the end,
+    # an attempt after it is taken and marked late (Artem, 2026-12-07).
+    if "due" in plan:
+        due = local_to_utc(plan["due"])
+        if "end" in plan and due > local_to_utc(plan["end"]):
+            raise Failed(f"{at} due: {plan['due']} is after end: {plan['end']}, when the quiz closes")
+        if "start" in plan and due < local_to_utc(plan["start"]):
+            raise Failed(f"{at} due: {plan['due']} is before start: {plan['start']}, when the quiz opens")
     if day and "start" not in plan and "end" not in plan:
         raise Failed(f"{at} date: {day} needs a time to open and one to close: start and end, "
                      f"given or in {course_label}'s defaults")
@@ -4301,7 +4319,9 @@ def quiz_summary(plan, template=None):
            + (f", and {sum(b for _, _, b in plan['bonus'])} bonus worth {plan['bonus_worth']:g} more"
               if plan["bonus_worth"] or any(b for _, _, b in plan["bonus"]) else "")
            if plan["path"] else "its questions written in Brightspace")
-    when = (f"opens {plan.get('start', 'with no start date')}, closes {plan.get('end', 'with no end date')}; "
+    when = (f"opens {plan.get('start', 'with no start date')}, closes {plan.get('end', 'with no end date')}"
+            + (f", due {plan['due']}, late after it" if plan.get("due") and plan.get("due") != plan.get("end") else "")
+            + "; "
             + ", ".join(x for x in (("no time limit" if no_limit(plan.get("minutes")) else nums("minutes", "minute"))
                                     or "the time limit of the quiz it copies",
                                     "unlimited attempts" if str(plan.get("attempts")).lower() == "unlimited"
@@ -4476,8 +4496,9 @@ def check_quiz(s, ou, plan, by_hand=False):
     row("quiz", plan["name"], q["Name"] if q else f"{len(hits)} of that name" if hits else "(none)",
         bool(q))    # under Respondus's suffix too, once LockDown is required
     if q:
-        for what, key, field in (("opens", "start", "StartDate"), ("closes", "end", "EndDate")):
-            want = plan.get(key)
+        for what, key, field in (("opens", "start", "StartDate"), ("closes", "end", "EndDate"),
+                                 ("due", "due", "DueDate")):
+            want = plan.get(key) or (plan.get("end") if key == "due" else None)
             row(what, want or "(none)", local(q.get(field)) or "(none)",
                 (local_to_utc(want) if want else None) == q.get(field))
         for key, field in (("calendar", "DisplayInCalendar"), ("special_access_only", "AllowOnlyUsersWithSpecialAccess")):
@@ -4940,6 +4961,7 @@ def cmd_setup_quiz(args):
             print()
             attach = plan["name"] if args.go else None
     made = make_quiz(argparse.Namespace(**common, like=None, start=plan.get("start"), end=plan.get("end"),
+                                 due=plan.get("due"),
                                  minutes=plan.get("minutes"), attempts=plan.get("attempts", "1"),
                                  shuffle_questions=plan.get("shuffle_questions"), paging=plan.get("paging"),
                                  auto_publish=plan.get("auto_publish"),
@@ -5693,6 +5715,7 @@ def main(argv=None):
     x.add_argument("name")
     x.add_argument("--start", help="local time, '2026-09-29 12:30'")
     x.add_argument("--end", help="local time, '2026-09-29 13:25'")
+    x.add_argument("--due", help="local time, before --end, after which an attempt is late; without it, --end")
     x.add_argument("--minutes", help="enforced time limit, or none for no timer; without it, --like's limit is kept as it is")
     x.add_argument("--attempts", default=1, help="a whole number, or unlimited")
     x.add_argument("--auto-publish", dest="auto_publish", action=argparse.BooleanOptionalAction,
@@ -5745,7 +5768,9 @@ def main(argv=None):
     x.add_argument("--header", metavar="FILE", help="an HTML file to show above every page of the quiz")
     x.add_argument("--password", help="the password a student types to start it; it goes on the whiteboard")
     x.add_argument("--start", help="when it opens, local time, '2026-10-19 14:00'")
-    x.add_argument("--end", help="when it closes, and is due, local time, '2026-10-19 15:50'")
+    x.add_argument("--end", help="when it closes, and is due, local time, '2026-10-19 15:50'; the due date "
+                                 "moves with it unless it was a moment of its own")
+    x.add_argument("--due", help="when it is due, a late attempt after it, local time, '2026-10-19 15:50'")
     x.add_argument("--calendar", action=argparse.BooleanOptionalAction,
                    help="show the quiz's dates in the course calendar (DisplayInCalendar)")
     x.add_argument("--special-access-only", dest="special_access_only", action=argparse.BooleanOptionalAction,
@@ -5803,6 +5828,8 @@ def main(argv=None):
     x.add_argument("--date", metavar="YYYY-MM-DD", help="the day it runs, for a start and end given as times of day")
     x.add_argument("--start", help="'14:00' on --date, or '2026-10-12 14:00'")
     x.add_argument("--end", help="'15:29' on --date, or '2026-10-12 15:29'")
+    x.add_argument("--due", help="before --end, after which an attempt is late: '15:20' on --date, or a date and time; "
+                                 "without it, --end")
     x.add_argument("--minutes", help="enforced time limit, or none for no timer; without it, the copied quiz's, "
                                      "unless the course's defaults say otherwise")
     x.add_argument("--attempts", help="a whole number, or unlimited")

@@ -717,6 +717,7 @@ with start and end as times of day:
 | `like` | The quiz its settings come from; `previous`, the one numbered before it, when left out. |
 | `like_course` | The course that quiz is in, when not the one the quiz is made in: an empty dev shell has none of its own to copy. |
 | `start`, `end` | The times it opens and closes, on the quiz's date. |
+| `due` | The time it is due, if before it closes, after which an attempt is late; the end when left out. |
 | `minutes`, `attempts`, `ip`, `password`, `points`, `grade_item`, `description`, `header`, `footer`, `shuffle_questions`, `paging`, `auto_publish`, `primary_view`, `additional_views` | As in a quiz's block, the three texts in Markdown and the two views as blocks; an additional view's `from:` may be a time of day, put on each quiz's date. |
 | `shell` | Where its quizzes are made by default, to be copied on: any course or dev shell. |
 | `sections` | For a course taught as several: the labels of its sections, the first of which its settings come from. |

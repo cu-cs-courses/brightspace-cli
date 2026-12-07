@@ -1039,7 +1039,7 @@ if COOKIES_OK:
             has=['"IPRangeStart": "148.137.150.0"', '"IPRangeEnd": "148.137.150.255"',
                  '"NumberOfAttemptsAllowed": 1', '"TimeLimitValue": 50', '"IsActive": false',
                  "created quiz 'Midterm Part 1', id 77", "no API route creates a question",
-                 "checked on the server: name, start, end, attempts, time limit, IP range, password, grade item",
+                 "checked on the server: name, start, end, due, attempts, time limit, IP range, password, grade item",
                  '"Content": ""', '"Shuffle": true', '"IsAutoSetGraded": true'])
     fails += "2026-09-29T16:30:00.000Z" not in t   # 12:30 EDT is 16:30 UTC
     print("   local start time converted to UTC correctly:", "2026-09-29T16:30:00.000Z" in t)
@@ -1065,7 +1065,7 @@ if COOKIES_OK:
         has=['"PagingTypeId": 4', '"Shuffle": true', "questions shuffled, paging"])
     run("new-quiz", "240", "Whatever", "--paging", "2", ok=False, has=["paging: is all, 1, 5, 10 or sections"])
     run("new-quiz", "240", "Practice forever", "--attempts", "Unlimited",
-        has=['"NumberOfAttemptsAllowed": null', "checked on the server: name, start, end, attempts"])
+        has=['"NumberOfAttemptsAllowed": null', "checked on the server: name, start, end, due, attempts"])
     t = run("new-folder", "240", "Assignment 5", "--like", "Assignment 4",
             "--open", "2026-09-30 00:01", "--due", "2026-10-06 23:59:59",
             "--link", "https://example.edu/a5.html", "--dry-run",
@@ -1459,7 +1459,7 @@ if COOKIES_OK:
         run("setup-quiz", q13, has=["Upload a File -> q13.csv.\n"], lacks=["MSA", "--msa-as-sa"])
         run("setup-quiz", q13, "--go",
             has=["created grade item 'Quiz 13'", "created quiz 'Quiz 13'",
-                 "checked on the server: name, start, end, attempts, time limit, IP range, password, grade item, "
+                 "checked on the server: name, start, end, due, attempts, time limit, IP range, password, grade item, "
                  "description"], lacks=["no grade item:"])
         made = QUIZZES_MADE[-1]
         fine = made["GradeItemId"] == ITEMS[-1]["Id"] and ITEMS[-1]["MaxPoints"] == 8.0 and made["AutoExportToGrades"]

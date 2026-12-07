@@ -325,7 +325,8 @@ brightspace:
 | `name` | The quiz's name, and its grade item's. |
 | `date` | The day it runs, when `start` and `end` are times of day, as `14:00`. |
 | `like` | The quiz it copies its settings from: shuffle, auto-publish, paging and the rest. The course's last quiz when left out. |
-| `start`, `end` | Local time, as `2026-10-06 12:30`; the end is its due date too. No dates when left out. |
+| `start`, `end` | Local time, as `2026-10-06 12:30`; the end is its due date too, unless `due` says otherwise. No dates when left out. |
+| `due` | When it is due, if before the end: an attempt after it is still taken, and marked late. Local time or a time on `date`, between `start` and `end`; left out, the end. |
 | `minutes` | A time limit, enforced, or `none` for a quiz with no timer, an exam. The copied quiz's when left out, unless the course's defaults name one. |
 | `attempts` | How many, or `unlimited`. 1 when left out. |
 | `shuffle_questions` | `true` puts the questions in a new order for each student, `false` keeps the file's; left out, the copied quiz's. A question's own `shuffle:` is about its options, not this. |
