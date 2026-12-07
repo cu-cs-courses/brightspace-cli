@@ -3881,7 +3881,8 @@ QUIZ_KEYS = ("course", "name", "date", "like", "start", "end", "minutes", "attem
              "lockdown", "lockdown_domains", "lockdown_password", "lockdown_lock_in", "lockdown_for_results",
              "lockdown_calculator", "monitor", "monitor_mode", "second_camera", "proctored_lab",
              "monitor_steps", "face_detection", "live_proctoring", "live_proctoring_code",
-             "shuffle_questions", "paging", "auto_publish", "primary_view", "additional_views", "visible")
+             "shuffle_questions", "paging", "auto_publish", "primary_view", "additional_views", "visible",
+             "like_course")
 # The quiz's paging, as the YAML names it and as PagingTypeId holds it: read off
 # the editor's menu for each code in the 120 Devshell, 2026-11-25; 5 and up are
 # refused, "PagingTypeId must be between 0 and 4".
@@ -4256,8 +4257,11 @@ def quiz_plan(path=None, flags=None, defaults_path=None):
         raise Failed(f"{course_label} is taught as sections ({', '.join(sections)}), so its quiz is made in a "
                      f"shell and copied into each: give a shell, or name one in {course_label}'s defaults")
     # The quiz to copy the settings from is looked for where the quiz is going:
-    # the course, or, for a quiz made in a shell, the first of the sections.
-    plan["template_course"] = plan["sections"][0] if "shell" in plan else course_label
+    # the course, or, for a quiz made in a shell, the first of the sections;
+    # or in the course like_course names, which an empty dev shell needs, having
+    # no quiz of its own to copy (Julia's 100 dev shell, 2026-12-06).
+    plan["template_course"] = (str(plan["like_course"]).strip() if plan.get("like_course") else
+                               plan["sections"][0] if "shell" in plan else course_label)
     if "shell" in plan:
         plan["item"] = False      # a shell's has nowhere to send scores; each copy gets its section's
     for key in TEXT_KEYS:
@@ -4301,8 +4305,9 @@ def quiz_summary(plan, template=None):
     copied = f"settings copied from {template!r}" if template else (
         f"settings copied from {plan['like']!r}" if plan.get("like") not in (None, "previous")
         else "settings copied from the quiz numbered before it")
-    if shell:
+    if shell or plan["template_course"] != plan["course"]:
         copied += f" in {plan['template_course']}"
+    if shell:
         item = "no grade item where it is made: each copy gets one where it lands"
     elif plan["item"]:
         item = (f"scores to a grade item {plan['name']!r}"
@@ -4842,7 +4847,9 @@ def pick_template(s, ou, quizzes, plan, label):
         raise Failed(f"{label} has no quiz {before!r} to copy the settings from" if before else
                      f"{plan['name']!r} ends in no number, so no quiz comes before it; name one with like")
     if not quizzes:
-        raise Failed(f"{label} has no quiz to copy the settings from; make the first one by hand")
+        raise Failed(f"{label} has no quiz to copy the settings from: name a course that has one with "
+                     f"like_course:, in the file's brightspace: block or in {label}'s defaults "
+                     "(--like-course on the command line), or make the first one by hand")
     return quizzes[-1]
 
 
@@ -5798,6 +5805,8 @@ def main(argv=None):
     x.add_argument("--paging", help="questions to a page: all, 1, 5, 10, or sections; without it, the copied quiz's")
     x.add_argument("--points", help="what its grade item is out of")
     x.add_argument("--like", help="the quiz to copy the settings from (default: the one numbered before it)")
+    x.add_argument("--like-course", dest="like_course",
+                   help="the course --like's quiz is in, when not the one the quiz is made in: an empty dev shell's")
     x.add_argument("--ip", help="allowed range, '148.137.150.0-148.137.150.255'")
     x.add_argument("--password")
     x.add_argument("--grade-item", dest="grade_item", action=argparse.BooleanOptionalAction,

@@ -715,6 +715,7 @@ with start and end as times of day:
 | key | what it is |
 |---|---|
 | `like` | The quiz its settings come from; `previous`, the one numbered before it, when left out. |
+| `like_course` | The course that quiz is in, when not the one the quiz is made in: an empty dev shell has none of its own to copy. |
 | `start`, `end` | The times it opens and closes, on the quiz's date. |
 | `minutes`, `attempts`, `ip`, `password`, `points`, `grade_item`, `description`, `header`, `footer`, `shuffle_questions`, `paging`, `auto_publish`, `primary_view`, `additional_views` | As in a quiz's block, the three texts in Markdown and the two views as blocks; an additional view's `from:` may be a time of day, put on each quiz's date. |
 | `shell` | Where its quizzes are made by default, to be copied on: any course or dev shell. |
@@ -809,7 +810,10 @@ the name is refused, as the command refuses it.
    course's default, shown greyed in it. A quiz's YAML file can be chosen or
    pasted instead; it is run in a directory of its own beside the CSV made from
    it, as bs-yaml-quiz would leave it, with `--msa-as-sa`, and the page offers
-   that CSV to download. **Make it and Compare run as jobs**, since 2026-11-24:
+   that CSV to download. The file form has its own *Where*: the file's course
+   and its defaults, or any other course or dev shell, which it passes as
+   `--shell`; the choice in the form above it is that form's alone, and a file
+   sent below it went where the file said (Julia's 100 dev shell, 2026-12-06). **Make it and Compare run as jobs**, since 2026-11-24:
    `setup-quiz --go` takes minutes when [bs-drive](extras/bs-drive/README.md)
    puts the questions in, the blanks, the shuffled options, LockDown and the
    visibility, and `--check` reads LockDown back the same way. The button

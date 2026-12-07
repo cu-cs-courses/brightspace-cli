@@ -390,6 +390,7 @@ MAKE = [("name", "Name", ""), ("date", "Date", ""), ("start", "Opens", "a time, 
         ("end", "Closes", "a time, as 15:29"),
         ("minutes", "Minutes", "the copied quiz's"), ("attempts", "Attempts", "1"),
         ("points", "Grade item out of", "the copied item's"), ("like", "Settings copied from", "previous"),
+        ("like_course", "…a quiz in the course", "the one it is made in"),
         ("ip", "IP range", "anywhere"), ("password", "Password", "none")]
 # The defaults form's: a quiz's, and the three that only a course has.
 DEFAULT_FIELDS = MAKE[2:] + [("item_like", "Grade item each copy is shaped like", "previous")]
@@ -582,6 +583,20 @@ def quiz_part(profile, rows, form, slots, edit, copy, fresh):
                '<input type="file" accept=".yml,.yaml" id="pick">'
                f'<textarea name="yaml" rows="12" spellcheck="false">{esc(form.get("yaml", ""))}</textarea>'
                "</fieldset>"
+               # Its own where: the form above is another form, and its choice never
+               # reached a file's quiz, which went where the file and its course's
+               # defaults said (Julia's 100 dev shell, 2026-12-06).
+               "<fieldset><legend>Where</legend>"
+               f'<label><input type="radio" name="froute" value="file"'
+               f'{"" if form.get("froute") == "shell" else " checked"}>'
+               "Where the file and its course's defaults say</label>"
+               f'<label><input type="radio" name="froute" value="shell"'
+               f'{" checked" if form.get("froute") == "shell" else ""}>'
+               "In another course or dev shell, holding no other quiz, to copy from in step 2:"
+               f'<select name="fshell">{options([(x, named[x]) for x in labels], form.get("fshell", ""))}'
+               "</select></label>"
+               '<p class="hint">The file\'s course still gives the defaults and the quiz whose settings '
+               "are copied.</p></fieldset>"
                '<div class="buttons"><button name="action" value="plan">Check, and send nothing</button>'
                '<button name="action" value="go" class="go">Make it</button>'
                '<button name="action" value="check">Compare with Brightspace</button></div></form>'
@@ -951,7 +966,7 @@ def run_make(form, profile, owner=None):
     for key, _, _ in MAKE + [("description", "", "")]:
         value = form.get(key, "").replace("\r\n", "\n")
         if value.strip():
-            argv.append(f"--{key}={value if key == 'description' else value.strip()}")
+            argv.append(f"--{key.replace('_', '-')}={value if key == 'description' else value.strip()}")
     argv += {"yes": ["--grade-item"], "no": ["--no-grade-item"]}.get(form.get("grade_item"), [])
     argv += {"go": ["--go"], "check": ["--check"]}.get(form.get("action"), [])
     if form.get("action") in ("go", "check"):
@@ -1028,6 +1043,12 @@ def run_setup(form, profile, owner=None):
     if not re.fullmatch(r"\w[\w.-]*\.ya?ml", name):     # never an option, never a path
         name = "quiz.yml"
     argv = ["setup-quiz", name, *{"go": ["--go"], "check": ["--check"]}.get(form.get("action"), [])]
+    shell = None
+    if form.get("froute") == "shell":
+        shell = form.get("fshell", "")
+        if shell not in labels_of(profile):
+            raise ValueError(f"{shell!r} is not one of your courses")
+        argv += ["--shell", shell]
     csv = None
     tmp = tempfile.mkdtemp(prefix="setup-quiz-")
     src = pathlib.Path(tmp) / name
@@ -1042,7 +1063,14 @@ def run_setup(form, profile, owner=None):
         csv = None      # whatever stops the CSV, setup-quiz reports it in its own words
     if form.get("action") in ("go", "check"):
         try:
-            return Job.start(owner, profile, argv, cwd=tmp, tmp=tmp, csv=csv, form=form)
+            course = None
+            if shell:
+                try:    # the file's course, for the link to step 2 once it is made
+                    course = str((B.quiz_format().load(text).get("brightspace") or {}).get("course") or "") or None
+                except Exception:
+                    pass
+            return Job.start(owner, profile, argv, cwd=tmp, tmp=tmp, csv=csv, form=form,
+                             shell=(course, shell) if shell and course else None)
         except BaseException:
             shutil.rmtree(tmp, ignore_errors=True)
             raise
