@@ -352,11 +352,15 @@ def same_html(a, b):
     font-family:monospace; as font-family: monospace;, a link with
     rel="noopener", and a newline between blocks (2026-11-25). The
     Announcements tool keeps an apostrophe as &#39;, the same character
-    (2026-12-04, "Wednesday's")."""
+    (2026-12-04, "Wednesday's"). A relative link comes back inside the
+    course's own files, href="TODO" as
+    href="/content/enforced1/4207252-YBelyakova_Devshell_01/TODO", the
+    placeholder in Julia's final's header (2026-12-06)."""
     def norm(t):
         t = (t or "").replace("&#39;", "'").replace("&#x27;", "'")
         t = re.sub(r"\s*/>", ">", re.sub(r">\s+<", "><", t.replace("\n", " ").replace("&amp;", "&")))
         t = re.sub(r'\s+rel="noopener(?: noreferrer)?"', "", t)
+        t = re.sub(r'(href|src)="/content/enforced\d*/\d+-[^/"]*/', r'\1="', t)
         return re.sub(r'style="([^"]*)"', lambda m: 'style="' + re.sub(r"\s*([:;])\s*", r"\1", m[1]).strip() + '"',
                       t).strip()
     return norm(a) == norm(b)

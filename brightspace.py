@@ -3050,7 +3050,11 @@ class QuizViews:
         if not additional:
             return
         self.act(href, "update-release-date", {"releaseDate": local_to_utc(spec["from"])})
-        self.act(href, "update-attempt-restrictions", {"restrictAttempts": bool(spec["attempt"])})
+        # A quiz of one attempt has no attempt to restrict a view to, and no such
+        # action: leave it alone unless the view asks for one (Julia's final,
+        # 2026-12-06, a ten-minute view after its one attempt).
+        if spec["attempt"] or self.find(self.call("GET", href), "update-attempt-restrictions"):
+            self.act(href, "update-attempt-restrictions", {"restrictAttempts": bool(spec["attempt"])})
         if spec["attempt"]:
             self.act(href, "update-attempt-restriction-number", {"attemptRestrictionNumber": spec["attempt"]})
             self.act(href, "update-grade-restrictions", {"restrictGrades": bool(spec["grades"])})
@@ -4671,6 +4675,7 @@ def same_html(a, b):
     def norm(t):
         t = re.sub(r"\s*/>", ">", re.sub(r">\s+<", "><", html.unescape((t or "").replace("\n", " "))))
         t = re.sub(r'\s+rel="noopener(?: noreferrer)?"', "", t)
+        t = re.sub(r'(href|src)="/content/enforced\d*/\d+-[^/"]*/', r'\1="', t)   # see bs-drive's same_html
         return re.sub(r'style="([^"]*)"', lambda m: 'style="' + re.sub(r"\s*([:;])\s*", r"\1", m[1]).strip() + '"',
                       t).strip()
     return norm(a) == norm(b)
@@ -4984,18 +4989,21 @@ def cmd_setup_quiz(args):
                 failed = argv[0]
                 break
             done.add(key)
-        if not failed and "questions" in done and made and any(on for _, _, on in plan["bonus"]):
-            # Through the activities API, once Add Existing has put the questions in the quiz.
-            print("\nbonus questions, through the activities API:")
-            try:
-                if not bonus_questions(s, ou, made["QuizId"], {t: on for _, t, on in plan["bonus"] if t}):
+            if argv[0] == "add" and made and any(on for _, _, on in plan["bonus"]):
+                # Through the activities API, as soon as Add Existing has put the
+                # questions in the quiz: a header or LockDown failing after it
+                # left Julia's final with its bonus questions unmarked (2026-12-06).
+                print("\nbonus questions, through the activities API:")
+                try:
+                    ok = bonus_questions(s, ou, made["QuizId"], {t: on for _, t, on in plan["bonus"] if t})
+                except Failed as e:
+                    print(f"  {e}")
+                    ok = False
+                if not ok:
+                    print(f"  brightspace.py bonus {shell or plan['course']} {shell_quote(plan['name'])} "
+                          f"{shell_quote(args.file)} --go sets them again")
                     failed = "bonus"
-            except Failed as e:
-                print(f"  {e}")
-                failed = "bonus"
-            if failed:
-                print(f"  brightspace.py bonus {plan['course']} {shell_quote(plan['name'])} "
-                      f"{shell_quote(args.file)} --go sets them again")
+                    break
         if failed:
             done.discard("questions" if failed in ("import", "blanks", "shuffle", "add", "bonus") else failed)
             print(f"\n{'bs-drive' if failed != 'bonus' else 'setup-quiz'} stopped at {failed}; "
