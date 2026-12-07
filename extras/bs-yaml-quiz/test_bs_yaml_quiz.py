@@ -278,7 +278,9 @@ check("a lone asterisk between spaces is an asterisk", md("2 * 3 * 4") == "<p>2 
 check("an underscore is an underscore", md("snake_case_name") == "<p>snake_case_name</p>")
 check("a link", md("[the site](https://example.edu/x)") == '<p><a href="https://example.edu/x">the site</a></p>')
 check("HTML and entities pass through", md("a &rarr; <sup>2</sup>") == "<p>a &rarr; <sup>2</sup></p>")
-check("a language after the fence is ignored", md("```c\nint x;\n```") == md("```\nint x;\n```") == PRE + "int x;</pre>")
+check("a language after the fence makes Brightspace's code block, a bare fence the program to read",
+      md("```c\nint x;\n```") == '<pre class="line-numbers d2l-code"><code class="language-c">int x;</code></pre>'
+      and md("```\nint x;\n```") == PRE + "int x;</pre>")
 check("a fence of four holds a line of three", md("````\n```\n````") == PRE + "```</pre>")
 check("a raw block goes in as it stands", md("```{=html}\n<ul><li>one</li></ul>\n```") == "<ul><li>one</li></ul>")
 for h in ["<p>Use <code>a &lt; b</code>, <em>not</em> <strong>this</strong>.</p>",
@@ -375,6 +377,23 @@ run("badbon.yml", ok=False, has=["bonus is true or false"])
 yml("all-off.yml", SHUF.replace("  type: MC\n  text", "  type: MC\n  shuffle: false\n  text")
                        .replace("  type: MS\n", "  type: MS\n  shuffle: no\n"))
 run("all-off.yml", lacks=["Randomize"])
+
+# --- a fence naming its language: Brightspace's own code block, copyable -------------------
+CODE = ("questions:\n- title: Copy\n  type: WR\n  text: |\n    Copy:\n\n    ```python\n"
+        "    def f(x):\n        if x < 3:\n            return \"a & b\"\n    ```\n")
+html_ = bq.md_html(bq.load(CODE)["questions"][0]["text"], "x")
+check("a fence naming its language is Brightspace's code block, real spaces, one line",
+      html_ == ('<p>Copy:</p><pre class="line-numbers d2l-code"><code class="language-python">def f(x):&#10;'
+                '    if x &lt; 3:&#10;        return "a &amp; b"</code></pre>'), html_)
+check("py is python", 'class="language-python"' in bq.md_html("```py\nx = 1\n```", "x"))
+check("a bare fence is the program to read, as before",
+      bq.md_html("```\n  x\n```", "x") == bq.PRE + "&nbsp;&nbsp;x</pre>")
+yml("code.yml", CODE)
+run("code.yml")
+(tmp / "code-back.csv").write_bytes((tmp / "code.csv").read_bytes())
+run("code-back.csv", has=["byte for byte"])
+check("back from the CSV, the fence names its language again",
+      "```python\n" in (tmp / "code-back.yml").read_text())
 
 # --- what it refuses ----------------------------------------------------------------------
 def refuses(name, text, says):

@@ -95,12 +95,25 @@ so that the CSV is the same every time and the same as one written by hand:
 
 - **Paragraphs** are separated by a blank line. Lines inside one are joined
   with a space.
-- **A program** is a fenced block, three backticks or more, with a language
-  after the opening fence if you like; it is ignored. The program is kept
-  exactly: each leading space becomes `&nbsp;`, each line ends in `<br />`,
-  and `<`, `>`, `&` and quotes are escaped, inside
-  `<pre style="font-family:monospace;">`. A tab is refused, since D2L renders
-  one at a width of its own; indent with spaces.
+- **A program** is a fenced block, three backticks or more. The program is
+  kept exactly, in one of two forms:
+  - **With a language after the opening fence**, ```` ```python ````, it is
+    Brightspace's own code block, as its editor's *Insert Code* makes one:
+    `<pre class="line-numbers d2l-code"><code class="language-python">`, with
+    real spaces, each line break written `&#10;` so the cell stays one line,
+    and `<`, `>` and `&` escaped. The page numbers its lines and colours it,
+    and **a student can copy it into a file and run it**: the other form's
+    indentation is `&nbsp;`, which Brightspace stores as `&#160;` and a browser
+    may paste as U+00A0, which Python refuses (Julia's final, 2026-12-06).
+    Imported into a sandbox that day, the block came back with its line breaks
+    real and its spaces plain. `py` is `python`, `js` is `javascript` and
+    `html` is `markup`, the names Brightspace knows them by.
+  - **Without one**, each leading space becomes `&nbsp;`, each line ends in
+    `<br />`, and `<`, `>`, `&` and quotes are escaped, inside
+    `<pre style="font-family:monospace;">`: a program to read, not to copy.
+
+  A tab is refused in either, since D2L renders one at a width of its own;
+  indent with spaces.
 - **Inline:** `` `code` ``, `*emphasis*`, `**strong**`, `[a link](https://…)`,
   and a backslash before any punctuation to write it literally: `\*`.
 - **HTML** and entities such as `&rarr;` pass through as written. A block

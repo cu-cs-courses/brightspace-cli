@@ -104,6 +104,28 @@ def code_html(src):
     return PRE + "<br />".join(out) + "</pre>"
 
 
+# Brightspace's own code block, as its editor's Insert Code makes it: real
+# spaces and real line breaks, which a student can copy into a file and run;
+# PRE's indentation is &nbsp;, which Brightspace stores as &#160;, and a browser
+# may paste as U+00A0, which Python refuses (Julia's final, 2026-12-06; read
+# back from the 120 Devshell that day). The page numbers its lines and colours it. Each
+# line break is written &#10;, the same character to the browser, so the CSV
+# cell stays one line, as every program here does.
+D2L_CODE = '<pre class="line-numbers d2l-code"><code class="language-{lang}">'
+# The names Brightspace's highlighter knows a few languages by.
+LANGUAGES = {"py": "python", "python3": "python", "js": "javascript", "html": "markup", "xml": "markup",
+             "sh": "bash", "shell": "bash", "c++": "cpp", "cs": "csharp", "c#": "csharp"}
+
+
+def code_block(src, lang):
+    """Brightspace's code block for a program in a fence that names its language."""
+    if "\t" in src:
+        raise Failed("a program holds a tab: indent with spaces")
+    lang = LANGUAGES.get(lang.lower(), lang.lower())
+    return D2L_CODE.format(lang=lang) + "&#10;".join(html.escape(x, quote=False) for x in src.split("\n")) \
+        + "</code></pre>"
+
+
 def code_source(body):
     """The program a <pre> body was made from: code_html run backwards."""
     lines = []
@@ -230,6 +252,11 @@ def md_html(md, where):
             i += 1
             if fence.group(2) == "{=html}":
                 out.append(" ".join(x.strip() for x in body if x.strip()))
+            elif fence.group(2):
+                try:
+                    out.append(code_block("\n".join(body), fence.group(2)))
+                except Failed as e:
+                    raise Failed(f"{where}: {e}") from None
             else:
                 out.append(code_html("\n".join(body)))
         elif lines[i].strip():
@@ -308,10 +335,18 @@ def html_md(field):
         if chunk != chunk.strip() or "\n" in chunk:
             return None
         return "```{=html}\n" + chunk + "\n```"
-    for m in re.finditer(r"<p>(.*?)</p>|" + re.escape(PRE) + r"(.*?)</pre>", field, re.S):
+    d2l = r'<pre class="line-numbers d2l-code"><code class="language-([\w+#.-]+)">(.*?)</code></pre>'
+    for m in re.finditer(r"<p>(.*?)</p>|" + re.escape(PRE) + r"(.*?)</pre>|" + d2l, field, re.S):
         if m.start() > pos:
             blocks.append(raw(field[pos:m.start()]))
-        if m.group(0).startswith("<p>"):
+        if m.group(3):
+            src = html.unescape(m.group(4).replace("&#10;", "\n"))
+            if "\t" in src or code_block(src, m.group(3)) != m.group(0):
+                blocks.append(raw(m.group(0)))
+            else:
+                run = "`" * max(3, max((len(r) for r in re.findall(r"^`+", src, re.M)), default=0) + 1)
+                blocks.append(run + m.group(3) + "\n" + src + "\n" + run)
+        elif m.group(0).startswith("<p>"):
             md = inline_md(m.group(1))
             blocks.append("\n".join(wrapped(md)) if md else raw(m.group(0)))
         else:
