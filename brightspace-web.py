@@ -1205,8 +1205,9 @@ def journal_courses(profile):
 
 def journal_read(profile, labels, want=None):
     """(entries, sections, problems) for the course made of these labels. An
-    entry is a dict of when, day, section, name, key and html; a section of its
-    label, its folder's name and its students as [(key, name)]; a problem a line
+    entry is a dict of when, day, section, uid, name, key and html; a section of
+    its label, its folder's name and its students as [(key, name, uid)], one for
+    each Brightspace section when a course has several; a problem a line
     saying why a section was not read. want names the folder; without it, the
     one whose name holds "journal". Raises JournalPick with the folders to pick
     among when that finds none or several."""
@@ -1216,7 +1217,7 @@ def journal_read(profile, labels, want=None):
     with lock:
         try:
             s = B.open_session(argparse.Namespace(base_url=None, json=False), session=profile["session"])
-            le, _ = s.versions()
+            le, lp = s.versions()
         except (B.Failed, B.NotLoggedIn) as e:
             return [], [], [f"Not logged in to Brightspace: {e}"]
         for label in labels:
@@ -1234,15 +1235,34 @@ def journal_read(profile, labels, want=None):
                 held = JOURNAL_CACHE.get(key)
                 if not held or time.time() - held[0] > JOURNAL_FRESH:
                     roster = s.api(f"/d2l/api/le/{le}/{ou}/classlist/")
-                    held = (time.time(), B.entries(s, ou, folder["Id"]), roster)
+                    try:
+                        # One Brightspace course may hold several sections, 100's
+                        # 01 and 99 (2026-12-06); each lists its students.
+                        parts = s.api(f"/d2l/api/lp/{lp}/{ou}/sections/") or []
+                    except B.Failed:
+                        parts = []
+                    held = (time.time(), B.entries(s, ou, folder["Id"]), roster, parts)
                     JOURNAL_CACHE[key] = held
             except JournalPick:
                 raise
             except (B.Failed, B.NotLoggedIn, OSError, ValueError) as e:
                 problems.append(f"{label}: {e}")
                 continue
-            _, got, roster = held
+            _, got, roster, parts = held
             people = {str(p.get("Identifier")): p for p in roster}
+            # Who is in which section, when the course has more than one: a
+            # section is named by its number, CMSC-100-99-Fall 2026 is 99.
+            where = {}
+            if len(parts) > 1:
+                for part in sorted(parts, key=lambda x: x.get("Name") or ""):
+                    # CMSC-100-99-Fall 2026: the number after the course's own
+                    number = re.match(r"\s*[A-Za-z]+-\w+-(\d{2,3})\b", part.get("Name") or "")
+                    name = f"Section {number.group(1)}" if number else (part.get("Name") or "").strip()
+                    name = f"{label}, {name}" if len(labels) > 1 else name
+                    for uid in part.get("Enrollments") or []:
+                        where.setdefault(str(uid), name)
+            order = list(dict.fromkeys(where.values()))
+            unplaced = f"{label}, no section" if len(labels) > 1 else "No section"
 
             def key_of(p):
                 return ((p.get("LastName") or "").lower(), (p.get("FirstName") or "").lower())
@@ -1253,15 +1273,25 @@ def journal_read(profile, labels, want=None):
                 p = people.get(str(uid)) or {"DisplayName": display, "LastName": display}
                 comment = sub.get("Comment") or {}
                 body = comment.get("Html") or ""
-                entries.append({"when": when, "day": when.date(), "section": label, "uid": str(uid),
+                entries.append({"when": when, "day": when.date(), "uid": str(uid),
+                                "section": where.get(str(uid), unplaced) if where else label,
                                 "name": name_of(p), "key": key_of(p),
                                 "html": journal_clean(body) if body.strip() else
                                 f"<p>{html.escape(comment.get('Text') or '(no text)')}</p>"})
             learners = [p for p in roster
                         if re.search(r"student|learner", p.get("ClasslistRoleDisplayName") or "", re.I)]
-            sections.append({"label": label, "folder": folder["Name"],
-                             "students": sorted((key_of(p), name_of(p), str(p.get("Identifier")))
-                                                for p in learners)})
+            if not where:
+                sections.append({"label": label, "folder": folder["Name"],
+                                 "students": sorted((key_of(p), name_of(p), str(p.get("Identifier")))
+                                                    for p in learners)})
+                continue
+            stray = any(where.get(str(p.get("Identifier"))) is None for p in learners) or any(
+                str(uid) not in where for _, _, uid, _ in got)
+            for name in order + ([unplaced] if stray else []):
+                sections.append({"label": name, "folder": folder["Name"],
+                                 "students": sorted((key_of(p), name_of(p), str(p.get("Identifier")))
+                                                    for p in learners
+                                                    if where.get(str(p.get("Identifier")), unplaced) == name)})
     return entries, sections, problems
 
 
@@ -1403,7 +1433,7 @@ def journal_part(profile, rows, q):
     by_day = {}
     for e in entries:
         by_day.setdefault(e["day"], []).append(e)
-    several = len(chosen) > 1
+    several = len(sections) > 1
     view = q.get("view") or ""
     if not q.get("day") and not q.get("student"):
         tabs = [("", "By day"), ("students", "By student"), ("grid", "Who wrote when")]

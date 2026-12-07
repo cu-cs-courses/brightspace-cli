@@ -839,8 +839,10 @@ of students by days, each mark that day's page at their entry, which shows who
 stopped writing at a glance. The folder is the course's one whose name holds
 *journal*, whatever else it is called (*My journal*, *Class journal*); with none
 or several the page lists the course's folders to pick from, and the pick stays
-in the link. A name the quiz defaults give `sections:`, such as 115, is one page
-with each section's entries apart. A folder is read once a minute at most.
+in the link. Students are grouped by section wherever there are several: the
+sections of one Brightspace course, as 100's 01 and 99, by who each section
+lists, and a name the quiz defaults give `sections:`, such as 115, whose
+sections are courses of their own. A folder is read once a minute at most.
 What a student wrote is HTML, shown on a page whose other tabs carry the token
 that presses their buttons, so it is rebuilt from a list of tags that only lay
 text out, and the tab's Content-Security-Policy runs no script but the session
