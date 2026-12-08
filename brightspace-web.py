@@ -1161,7 +1161,23 @@ h3.student { font-size: 1.05rem; margin: 1.2rem 0 .2rem; }
 .days th:first-child { text-align: left; }
 .missing { color: var(--muted); font-size: .9rem; }
 .views { margin: .2rem 0 1rem; }
-h3.write { font-size: 1.05rem; margin: 1.8rem 0 .4rem; padding-top: .8rem; border-top: 1px solid var(--line); }
+h3.write { font-size: 1.05rem; margin: .7rem 0 .5rem; }
+section.write { border: 2px solid var(--line); border-left: 6px solid var(--accent); border-radius: 10px;
+                background: var(--box); padding: .2rem 1.2rem .8rem; margin: 0 0 1.8rem; scroll-margin-top: 1rem; }
+section.write.quiet { border-left-color: var(--line); }
+h4.student, section.write .entry { scroll-margin-top: 1rem; }
+main:has(.jday) { max-width: 72rem; }
+.jday { display: grid; grid-template-columns: 14rem minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.outline { position: sticky; top: 1rem; max-height: calc(100vh - 2rem); overflow-y: auto; font-size: .9rem;
+           border: 1px solid var(--line); border-radius: 8px; background: var(--box); padding: .5rem .9rem; }
+.outline > p.stamp { margin: .2rem 0 .4rem; }
+.outline ul { list-style: none; margin: 0; padding: 0; }
+.outline ul ul { padding-left: .7rem; margin: .2rem 0 .5rem; }
+.outline li { margin: .35rem 0; line-height: 1.3; }
+.outline li.sec { font-weight: 600; } .outline li.sec li { font-weight: normal; }
+.outline li.quiet a { color: var(--muted); }
+@media (max-width: 60rem) { .jday { display: block; }
+  .outline { position: static; max-height: none; margin: 0 0 1.2rem; } }
 h4.student { font-size: 1rem; margin: 1rem 0 .2rem; }
 .prompt { background: var(--box); border: 1px solid var(--line); border-radius: 8px; padding: .3rem 1rem;
           margin: .3rem 0 1rem; }
@@ -1574,40 +1590,60 @@ def journal_part(profile, rows, q):
     out.append(f"<h3>{on:%A}, {on.day} {on:%B %Y}</h3>" + nav
                + (f"<p>{len({(e['section'], e['key']) for e in today})} students, {len(today)} entries.</p>"
                   if today else ""))
-    anchored = set()
+    # Each write a framed section of its own, and an outline of them beside the
+    # page, kept in view as it scrolls, to move between them (Artem, 2026-12-08).
+    anchored, body, outline, k = set(), [], [], 0
     for s in sections:
         mine = [e for e in today if e["section"] == s["label"]]
         if several:
-            out.append(f'<h2 class="part">{esc(s["label"])}</h2>')
+            body.append(f'<h2 class="part">{esc(s["label"])}</h2>')
+        items = []
         writes, unanswered = journal_writes(mine, s.get("notes") or [])
         if not writes:
-            out.append("<p>No entries this day.</p>")
+            body.append("<p>No entries this day.</p>")
         for w in writes:
+            k += 1
             people = {}
             for e in sorted(w["entries"], key=lambda e: (e["key"], e["when"])):
                 people.setdefault((e["key"], e["name"]), []).append(e)
             n = len(people)
-            out.append(f'<h3 class="write">{esc(write_title(w))} <span class="stamp">{n} student{"s" * (n != 1)}'
-                       + (f', {len(w["entries"])} entries' if len(w["entries"]) > n else "") + "</span></h3>")
+            items.append(f'<li><a href="#w{k}">{esc(w["prompt"]["title"] if w["prompt"] else "No announcement")}</a>'
+                         f' <span class="stamp">{w["start"]:%H:%M} &middot; {n} student{"s" * (n != 1)}</span></li>')
+            part = [f'<section class="write" id="w{k}">'
+                    f'<h3 class="write">{esc(write_title(w))} <span class="stamp">{n} student{"s" * (n != 1)}'
+                    + (f', {len(w["entries"])} entries' if len(w["entries"]) > n else "") + "</span></h3>"]
             if w["prompt"]:
-                out.append(f'<div class="prompt"><p class="stamp">Posted {w["prompt"]["when"]:%H:%M}</p>'
-                           f'{w["prompt"]["html"]}</div>')
+                part.append(f'<div class="prompt"><p class="stamp">Posted {w["prompt"]["when"]:%H:%M}</p>'
+                            f'{w["prompt"]["html"]}</div>')
             for (_, name), theirs in people.items():
                 uid = theirs[0]["uid"]
                 mark = "" if uid in anchored else f' id="s{esc(uid)}"'
                 anchored.add(uid)
-                out.append(f'<h4 class="student"{mark}><a href="{base}&amp;student={esc(uid)}">'
-                           f'{esc(name)}</a> <span class="stamp">'
-                           f'{", ".join(f"{e["when"]:%H:%M}" for e in theirs)}</span></h4>')
+                part.append(f'<h4 class="student"{mark}><a href="{base}&amp;student={esc(uid)}">'
+                            f'{esc(name)}</a> <span class="stamp">'
+                            f'{", ".join(f"{e["when"]:%H:%M}" for e in theirs)}</span></h4>')
                 for e in theirs:
-                    out.append(f'<div class="entry">{e["html"]}</div>')
+                    part.append(f'<div class="entry">{e["html"]}</div>')
             missing = [name for key, name, _ in s["students"] if key not in {k for k, _ in people}]
             if missing:
-                out.append(f'<p class="missing">Not in this write: {esc(", ".join(missing))}.</p>')
-        for n in unanswered:
-            out.append(f'<h3 class="write">{esc(n["title"])}, posted {n["when"]:%H:%M} '
-                       '<span class="stamp">no entries near it</span></h3>'
-                       f'<div class="prompt">{n["html"]}</div>')
+                part.append(f'<p class="missing">Not in this write: {esc(", ".join(missing))}.</p>')
+            body.append("".join(part) + "</section>")
+        for note in unanswered:
+            k += 1
+            items.append(f'<li class="quiet"><a href="#w{k}">{esc(note["title"])}</a>'
+                         f' <span class="stamp">{note["when"]:%H:%M} &middot; no entries</span></li>')
+            body.append(f'<section class="write quiet" id="w{k}"><h3 class="write">{esc(note["title"])}, posted '
+                        f'{note["when"]:%H:%M} <span class="stamp">no entries near it</span></h3>'
+                        f'<div class="prompt">{note["html"]}</div></section>')
+        if items:
+            outline.append((f'<li class="sec">{esc(s["label"])}<ul>{"".join(items)}</ul></li>' if several
+                            else "".join(items)))
+    if today:
+        out.append('<div class="jday"><nav class="outline" aria-label="This day\'s writes">'
+                   f'<p class="stamp">This day\'s writes</p><ul>{"".join(outline)}</ul></nav>'
+                   f'<div class="writes">{"".join(body)}</div></div>')
+    else:
+        out += body
     if today:
         out.append(nav)
     return out, ""
