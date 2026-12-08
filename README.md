@@ -39,6 +39,7 @@ Python 3.11 or newer; the suite runs on 3.11 and 3.13.
     ./brightspace.py index 240 DIR...       an index.html for a Journal download made without one
     ./brightspace.py quizzes 240            each quiz with how many took one attempt and two
     ./brightspace.py quiz 240 'Midterm Part 1'   one quiz's settings, IP restriction included
+    ./brightspace.py quiz-files 240 Final [--download]   the files attached to a quiz's answers: an exam's zip
     ./brightspace.py views 240 'Quiz 9'          what students see of an attempt, as a quiz file's YAML
     ./brightspace.py bonus 240 'Quiz 9' [FILE --go]   its bonus questions; with a quiz file, set from its bonus: keys
     ./brightspace.py classlist 240
@@ -741,6 +742,18 @@ live in the course's Question Library rather than in a quiz. So a quiz is made
 in two steps, `new-quiz` for the shell and its restrictions and the questions by
 hand, or by D2L's CSV question import into the library. QTI import would not
 import on Commonwealth's instance.
+
+*The files attached to a quiz's answers* are not in Valence, which reads an
+attempt as its score. **They are a command even so**: `quiz-files` lists, for
+each student's last completed attempt (`--every`, each of them), the files
+attached to its written responses, an exam handed in as a zip, and with
+`--download` saves them under the course's dropbox in `quiz-files/`, laid out
+as `submissions --download` lays out a folder's, with an `index.html`. They
+are reached through the evaluation pages' API, from the quiz to the student,
+the attempt, its evaluation and each question's response, whose file part
+gives each file's name, size and an address the session downloads; each saved
+file is checked against its size. Read off 240's Final, 2026-12-08: six zips,
+each whole.
 
 *Surveys*, *special access*, *submission views* and *shuffle per section* are
 not part of the quiz object at all. **Submission views are a command even so**:

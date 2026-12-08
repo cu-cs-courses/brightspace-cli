@@ -1555,6 +1555,117 @@ def cmd_submissions(args):
         print(f"index.html beside them, {len(students)} students")
 
 
+# --- the files attached to a quiz's answers -----------------------------------
+# An exam handed in as a zip attached to its one written response (240's
+# Final, 2026-12-08) keeps the file in the attempt, which Valence reads only
+# as a score. The evaluation pages' API has it: from the quiz to the student,
+# to the attempt, its evaluation, and each question's response, whose
+# file-upload part lists each file by name, size and an address the session
+# downloads. Read off the 240 Final that day, the same route the grader reads
+# a quiz's typed answers by; no browser needed.
+
+def siren_link(entity, rel):
+    return next((l["href"] for l in entity.get("links") or [] if any(r == rel or r.endswith("/" + rel)
+                                                                       for r in l.get("rel") or [])), None)
+
+
+def siren_part(entity, rel):
+    return next((e for e in entity.get("entities") or [] if rel in (e.get("class") or [])
+                 or any(r == rel or r.endswith("/" + rel) for r in e.get("rel") or [])), None)
+
+
+def attempt_files(qv, usage, user, attempt_id):
+    """[(the question's number, {name, size, href})] for one attempt's answers."""
+    actor = qv.call("GET", f"{usage}/actor/user_{user}")
+    hrefs = [l["href"] for l in (siren_part(actor, "attempts") or {}).get("links") or []
+             if any(r.endswith("attempt") for r in l.get("rel") or [])]
+    mine = next((h for h in hrefs if f"_{attempt_id}/" in h), None)
+    if mine is None:
+        raise Failed(f"attempt {attempt_id} is not among those the evaluation pages list for user {user}")
+    evaluation = qv.call("GET", siren_link(qv.call("GET", mine), "evaluation"))
+    out = []
+
+    def files(e):
+        if "file" in (e.get("class") or []):
+            yield e.get("properties") or {}
+        for x in e.get("entities") or []:
+            yield from files(x)
+    for response in (siren_part(evaluation, "evidence") or {}).get("entities") or []:
+        href = siren_link(response, "question-response")
+        if not href:
+            continue
+        got = qv.call("GET", href)
+        number = (got.get("properties") or {}).get("questionNumber")
+        out += [(number, f) for f in files(got) if f.get("href")]
+    return out
+
+
+def cmd_quiz_files(args):
+    """The files students attached to a quiz's answers: listed, and with
+    --download saved, as submissions --download saves a folder's. Each
+    student's last completed attempt, or with --every each of them."""
+    s, ou, crs = course(args)
+    le, _ = s.versions()
+    q = quiz_detail(s, ou, args.quiz)
+    qid = q["QuizId"]
+    done = [a for a in s.objects(f"/d2l/api/le/{le}/{ou}/quizzes/{qid}/attempts/") if a.get("Completed")]
+    if not args.every:
+        last = {}
+        for a in done:
+            if a["UserId"] not in last or a["AttemptNumber"] > last[a["UserId"]]["AttemptNumber"]:
+                last[a["UserId"]] = a
+        done = list(last.values())
+    people = {str(u.get("Identifier")): u for u in s.api(f"/d2l/api/le/{le}/{ou}/classlist/")}
+    display = lambda uid: (people.get(str(uid)) or {}).get("DisplayName") or f"user {uid}"
+    done.sort(key=lambda a: (display(a["UserId"]).lower(), a["AttemptNumber"]))
+    qv = QuizViews(s, ou, qid)
+    usage = siren_link(qv.call("GET", qv.collection.rsplit("/submissionviews", 1)[0]), "activity-usage")
+    found, rows = [], []
+    for a in done:
+        got = attempt_files(qv, usage, a["UserId"], a["AttemptId"])
+        found.append((a, got))
+        rows.append([display(a["UserId"]), a["AttemptNumber"], local(a.get("Completed")),
+                     ", ".join(f"{f['name']} ({f.get('size', '?')} bytes)" for _, f in got) or "none"])
+    print(f"{q['Name']} (quiz {qid}): {len(done)} {'completed attempts' if args.every else 'students'}"
+          + ("" if args.every else ", each one's last completed attempt"))
+    table(["student", "attempt", "completed", "files"], rows)
+    if not (args.download or args.out):
+        return
+    if args.out:
+        out = pathlib.Path(args.out)
+    elif crs.dropbox:
+        out = crs.dropbox / "quiz-files" / f"{q['Name']} API {d2l_stamp(dt.datetime.now())}"
+    else:
+        raise Failed(f"{args.course} has no dropbox in {COURSES_FILE} to write under; pass --out")
+    n, bad, names, students = 0, [], classlist_names(s, ou), {}
+    for a, got in found:
+        uid = str(a["UserId"])
+        into = student_dir(out, a["UserId"], qid, display(uid))
+        if args.every:
+            into = into / f"attempt {a['AttemptNumber']}"
+        into.mkdir(parents=True, exist_ok=True)
+        when = local_dt(a.get("Completed")) or dt.datetime.min.replace(tzinfo=dt.timezone.utc)
+        for number, f in got:
+            name = pathlib.PurePath(f["name"]).name or "file"
+            path = into / name
+            if path.exists():               # two answers' files of one name
+                path = into / f"q{number}-{name}"
+            status, _, body, _ = s.request("GET", re.sub(r"^https://[^/]+", "", f["href"]))
+            if status != 200 or (f.get("size") is not None and len(body or b"") != f["size"]):
+                bad.append(f"{display(uid)}'s {name}: {status}, {len(body or b'')} of {f.get('size')} bytes")
+                continue
+            path.write_bytes(body)
+            n += 1
+            students.setdefault(uid, (names.get(uid) or last_first(display(uid)), []))[1].append(
+                (str(path.relative_to(out / into.relative_to(out).parts[0])), "", when))
+    print(f"{n} files under {out}" + (f"; NOT SAVED: {'; '.join(bad)}" if bad else ""))
+    if students:
+        write_index(out, students)
+        print(f"index.html beside them, {len(students)} students")
+    if bad:
+        sys.exit(1)
+
+
 def cmd_journal(args):
     s, ou, crs = course(args)
     f = find_folder(s, ou, args.folder)
@@ -5678,6 +5789,13 @@ def main(argv=None):
     x.add_argument("folder", help="the entry's name (or enough of it), or its id")
     x.add_argument("--download", action="store_true", help="save each student's latest files under the course's dropbox, in submissions/")
     x.add_argument("--every", action="store_true", help="with --download: every submission, not only the latest")
+    x.add_argument("--out", help="save under this directory instead")
+    x = with_course("quiz-files", cmd_quiz_files, description=cmd_quiz_files.__doc__,
+                    help="the files students attached to a quiz's answers; --download saves them")
+    x.add_argument("quiz", help="the quiz's name (or enough of it), or its id")
+    x.add_argument("--download", action="store_true",
+                   help="save each student's files under the course's dropbox, in quiz-files/")
+    x.add_argument("--every", action="store_true", help="every completed attempt, not only each student's last")
     x.add_argument("--out", help="save under this directory instead")
     x = with_course("journal", cmd_journal, help="the Journal's entries for a day, printed and saved")
     x.add_argument("--folder", default="journal", help="the entry holding the Journal (default: the one named journal)")
