@@ -2821,12 +2821,21 @@ def cmd_delete_quiz(args):
     """Delete a quiz that holds nothing: no attempts, no questions, hidden from
     students, and attached to no grade item.
 
-    That is all it will delete, on purpose. Attempts are student work; questions
-    are authoring that no route can put back; a visible or graded quiz is in use.
-    Any of those is deleted in the web interface, by someone looking at it. What
-    is left is the blank a stray click on New Quiz leaves behind -- 230's
-    "Untitled", found by the status report's first read on 2026-09-27, which is
-    the case this exists for.
+    That is all it will delete by default, on purpose. Attempts are student work;
+    questions are authoring that no route can put back; a visible or graded quiz
+    is in use. Any of those is deleted in the web interface, by someone looking
+    at it. What is left is the blank a stray click on New Quiz leaves behind --
+    230's "Untitled", found by the status report's first read on 2026-09-27,
+    which is the case this exists for.
+
+    --with-questions lifts the one refusal for questions, and only that one: a
+    quiz made and then superseded, hidden, never attempted, on no grade item.
+    230's first "Final exam" of 2026-12-09 is the case, replaced within the
+    hour by two quizzes and refused here for its one question (Artem: "Extend
+    the tool to be able to delete such quizzes"). Each question is printed
+    before it goes, its title and its points, and a quiz setup-quiz made keeps
+    its questions in the Question Library section of its name, which this
+    leaves alone. Attempts, a visible quiz and a grade item are refused still.
 
     Without --go it only says whether the quiz may go. With it, it deletes, then
     reads the quiz list back to see that it has gone.
@@ -2843,8 +2852,8 @@ def cmd_delete_quiz(args):
     refuse = []
     if attempts:
         refuse.append(f"{len(attempts)} attempts, which are student work")
-    if questions:
-        refuse.append(f"{len(questions)} questions")
+    if questions and not args.with_questions:
+        refuse.append(f"{len(questions)} questions (--with-questions deletes them with it)")
     if q.get("IsActive"):
         refuse.append("it is visible to students")
     if q.get("GradeItemId"):
@@ -2852,8 +2861,13 @@ def cmd_delete_quiz(args):
     if refuse:
         raise Failed("not deleting: " + "; ".join(refuse) + ".\n"
                      "       A quiz in use is deleted in the web interface, by someone looking at it.")
+    if questions:
+        print(f"  its questions, which go with it; a Question Library section of its name, if any, stays:")
+        for x in questions:
+            print(f"    {x.get('Name') or '(no title)'}, {x.get('Points'):g} points")
     if not args.go:
-        print("  empty and unused, so it may go; --go deletes it")
+        print("  unused, so it may go; --go deletes it" if questions
+              else "  empty and unused, so it may go; --go deletes it")
         return
     s.send("DELETE", f"/d2l/api/le/{le}/{ou}/quizzes/{qid}", None)
     left = [x["QuizId"] for x in s.objects(f"/d2l/api/le/{le}/{ou}/quizzes/")]
@@ -6051,8 +6065,12 @@ def main(argv=None):
     x.add_argument("--go", action="store_true", help="make it; without it, print what would be sent")
 
     x = with_course("delete-quiz", cmd_delete_quiz,
-                    help="delete a quiz with no attempts, no questions and no grade item")
+                    help="delete a hidden quiz with no attempts, no grade item and, unless "
+                         "--with-questions, no questions")
     x.add_argument("quiz", help="the quiz's name (or enough of it), or its id")
+    x.add_argument("--with-questions", action="store_true",
+                   help="delete it though it holds questions, printing each first; "
+                        "attempts, a visible quiz and a grade item are refused still")
     x.add_argument("--go", action="store_true", help="delete it; without this it only checks")
     x = with_course("delete-folder", cmd_delete_folder,
                     help="delete an assignment folder nobody has handed in to, so setup can make it again")

@@ -389,6 +389,7 @@ can be checked the morning of the exam in one command rather than five tabs.
     ./brightspace.py set-folder 240 'Assignment 5' --show [--submissions keep-all]
     ./brightspace.py grade 240 Presentation --max 'Ada Lovelace' 'Alan Turing' [--go]
     ./brightspace.py delete-quiz 230 Untitled --go
+    ./brightspace.py delete-quiz 230 3397341 --with-questions --go
     ./brightspace.py delete-folder 240 'Assignment 9' --go
     ./brightspace.py copy-quiz 115-shell --to 115-01 115-02 115-03 --item-like previous [--go] [--clear]
     ./brightspace.py new-checklist 115-01 115-02 115-03 --name 'Week 7' \
@@ -590,6 +591,15 @@ Attempts are student work, questions are authoring no route can put back, and a
 visible or graded quiz is in use, so any of those is refused with every reason
 listed. What is left is the blank a stray click on *New Quiz* leaves behind.
 Without `--go` it only says whether the quiz may go.
+
+**`--with-questions` lets a quiz with questions go too**, and lifts nothing
+else: it is for a quiz made and then superseded, hidden, never attempted and
+on no grade item, such as a first version replaced by another before anyone
+took it. Each question is printed, its title and its points, before the quiz is
+deleted, and a quiz `setup-quiz` made keeps its questions in the Question
+Library section of its own name, which the delete leaves alone, so a question
+written once is not lost with the quiz. Attempts, a visible quiz and a grade
+item are refused still, with or without it.
 
 **`delete-folder` removes only an assignment folder nobody has handed in
 to.** A submission is student work, so a folder with one is refused and is
