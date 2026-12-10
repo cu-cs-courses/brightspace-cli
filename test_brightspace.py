@@ -1408,7 +1408,16 @@ if COOKIES_OK:
         has=["yes -> no"], lacks=["a second submission"])
     run("setup", "240", "a8", "--site", str(site.parent / "nowhere"), ok=False,
         has=["is not a course's website repo"], lacks=["Traceback"])
-    run("set-folder", "240", "Assignment 8", ok=False, has=["say what to change: --show, --hide or --submissions"])
+    run("set-folder", "240", "Assignment 8", ok=False,
+        has=["say what to change: --show, --hide, --submissions or --closes"])
+    # When it closes, alone: the due date stays, and the new end is read back.
+    run("set-folder", "240", "Assignment 8", "--closes", "2026-12-11 13:00", "--dry-run",
+        has=["-> 2026-12-11 13:00", "nothing sent"], lacks=["hidden from students", "a second submission"])
+    run("set-folder", "240", "Assignment 8", "--closes", "2026-12-11 13:00",
+        has=["-> 2026-12-11 13:00", "checked on the server: hidden, name, due, opens, closes"])
+    run("set-folder", "240", "Assignment 8", "--closes", "2026-12-11 13:00", ok=False,
+        has=["already closing 2026-12-11 13:00"])
+    run("set-folder", "240", "Assignment 8", "--closes", "Friday", ok=False, has=["is not a date and time"])
     FOLDERS.append({"Id": 4999, "Name": "Linked", "IsHidden": True, "DueDate": None, "Availability": None,
                     "LinkAttachments": [{"LinkId": 1, "LinkName": "page", "Href": "https://example.edu/a.html"}]})
     run("set-folder", "240", "Linked", "--show", ok=False, has=["carries an attachment"])

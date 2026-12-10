@@ -2428,6 +2428,15 @@ def local_to_utc(text):
     return when.astimezone(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
 
 
+def same_instant(a, b):
+    """Two of D2L's UTC times, '2026-12-11T18:00:00.000Z', as one moment or not:
+    a time read back may differ in its fraction of a second from the one sent."""
+    if not a or not b:
+        return a == b
+    at = lambda x: dt.datetime.fromisoformat(x.replace("Z", "+00:00"))
+    return at(a) == at(b)
+
+
 def quiz_questions(s, ou, qid):
     """Every question of a quiz. The API hands them over 20 at a time, an
     ObjectListPage with a Next; until 2026-12-01 only the first page was read,
@@ -3698,8 +3707,13 @@ def cmd_new_folder(args):
 
 
 def cmd_set_folder(args):
-    """Show an assignment folder to students or hide it, or change what a second
-    submission does, and change nothing else.
+    """Show an assignment folder to students or hide it, change what a second
+    submission does, or move when it closes, and change nothing else.
+
+    --closes moves the end of its availability alone: the due date stays, so a
+    submission after it is still marked late. That is the way to let students
+    keep adding to work already marked, as 120's cheat sheet was reopened the
+    day before the final it is used in.
 
     D2L updates a folder by replacing the whole object, so the update carries
     back every setting it read, with the instructions reshaped into the form the
@@ -3709,8 +3723,9 @@ def cmd_set_folder(args):
     rather than rewritten without it. Everything is read back and compared.
     """
     submissions = getattr(args, "submissions", None)
-    if not (args.show or args.hide or submissions):
-        raise Failed("say what to change: --show, --hide or --submissions")
+    closes = getattr(args, "closes", None)
+    if not (args.show or args.hide or submissions or closes):
+        raise Failed("say what to change: --show, --hide, --submissions or --closes")
     s, ou, _ = course(args)
     le, _ = s.versions()
     f = find_folder(s, ou, args.folder)
@@ -3727,9 +3742,15 @@ def cmd_set_folder(args):
         changes.append(f"hidden from students {yes_no(f.get('IsHidden'))} -> {yes_no(hidden)}")
     if rule != f.get("SubmissionsRule"):
         changes.append(f"a second submission {rule_name(f.get('SubmissionsRule'))} -> {rule_name(rule)}")
+    end = local_to_utc(closes) if closes else (f.get("Availability") or {}).get("EndDate")
+    if closes and same_instant(end, (f.get("Availability") or {}).get("EndDate")):
+        end = (f.get("Availability") or {}).get("EndDate")
+    elif closes:
+        changes.append(f"closes {local((f.get('Availability') or {}).get('EndDate'))} -> {local(end)}")
     if not changes:
         already = ([f"already {'hidden' if hidden else 'shown'}"] if args.show or args.hide else []) \
-            + ([f"already {submissions}"] if submissions else [])
+            + ([f"already {submissions}"] if submissions else []) \
+            + ([f"already closing {local(end)}"] if closes else [])
         raise Failed(f"{f['Name']!r} is {' and '.join(already)}: nothing to change")
     payload = {k: v for k, v in f.items()
                if k not in FOLDER_FACTS + FOLDER_UNWRITABLE + ("Attachments", "LinkAttachments")}
@@ -3737,6 +3758,8 @@ def cmd_set_folder(args):
     payload["IsHidden"] = hidden
     if submissions:
         payload["SubmissionsRule"] = rule
+    if closes:
+        payload["Availability"] = dict(payload.get("Availability") or {}, EndDate=end)
     print(json.dumps(payload, indent=1))
     print(f"\n  {f['Name']!r}: " + "; ".join(changes))
     if args.dry_run:
@@ -3752,8 +3775,13 @@ def cmd_set_folder(args):
             ("grade item", lambda x: x.get("GradeItemId")),
             ("points", lambda x: (x.get("Assessment") or {}).get("ScoreDenominator")),
             ("submission type", lambda x: x.get("SubmissionType"))]
+    def want(label, get):
+        # what was sent, which for the end date is `end`, read as one instant
+        if label != "closes":
+            return get(f)
+        return get(back) if same_instant(end, get(back)) else end
     check_landed([("hidden", hidden, back.get("IsHidden"))]
-                 + [(label, get(f), get(back)) for label, get in kept]
+                 + [(label, want(label, get), get(back)) for label, get in kept]
                  + [("resubmissions", rule, back.get("SubmissionsRule"))], verb="updated")
 
 
@@ -5946,6 +5974,8 @@ def main(argv=None):
     way.add_argument("--hide", action="store_true", help="hidden from students")
     x.add_argument("--submissions", choices=list(SUBMISSIONS_RULE),
                    help="what a second submission does: keep-all, overwrite (the latest only) or one")
+    x.add_argument("--closes", help="when it stops taking submissions, local time, '2026-12-11 13:00'; "
+                                    "the due date stays, so later ones are marked late")
     x.add_argument("--dry-run", action="store_true", dest="dry_run", help="print the payload and stop")
     x = with_course("setup", cmd_setup, help="an assignment's folder and grade item, read off the course site's files",
                     description=cmd_setup.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
