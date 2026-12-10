@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """A web page for brightspace.py, for whoever would rather not type its commands.
-Three tabs, under a header that says whose session it acts as:
+Four tabs, under a header that says whose session it acts as:
 
     Checklists    a checklist, the same in several courses at once: its name,
                   and items in Markdown with their due dates, filled in from
@@ -9,6 +9,8 @@ Three tabs, under a header that says whose session it acts as:
                   several sections, copying it, and each course's quiz defaults
     Journal       each course's Journal folder by day: every student's entries
                   for a day on one page
+    Announcements a course's announcements, five at a time, each deleted by a
+                  button; a new one from Markdown, now or at a time
 
 Each button runs the command the page shows, and prints what it printed.
 Making a quiz and comparing it with Brightspace run as jobs, each on a page of
@@ -473,7 +475,8 @@ def gist(keys):
 
 
 # The tabs, each a page of its own: (its name, its path, its label).
-TABS = [("checklists", "/", "Checklists"), ("quizzes", "/quizzes", "Quizzes"), ("journal", "/journal", "Journal")]
+TABS = [("checklists", "/", "Checklists"), ("quizzes", "/quizzes", "Quizzes"), ("journal", "/journal", "Journal"),
+        ("announcements", "/announcements", "Announcements")]
 
 
 def top(profiles, profile, tab, who):
@@ -501,6 +504,8 @@ def page(profiles, profile, tab="checklists", form=None, slots=None, edit=None, 
         body, script = quiz_part(profile, rows, form, slots, edit, copy or {}, fresh)
     elif tab == "journal":
         body, script = journal_part(profile, rows, form)
+    elif tab == "announcements":
+        body, script = news_part(profile, rows, form, slots)
     else:
         body, script = checklist_part(profile, rows, form, slots)
     return "\n".join(["<!doctype html>\n<html lang=\"en\"><head><meta charset=\"utf-8\">",
@@ -843,14 +848,17 @@ JOB_LIMIT, JOB_KEPT = 1800, 6 * 3600     # how long one may run; how long a fini
 class Job:
     """One brightspace.py run in the background, its output gathered as it comes."""
 
-    def __init__(self, owner, profile, argv, cwd=None, tmp=None, csv=None, form=None, shell=None):
+    def __init__(self, owner, profile, argv, cwd=None, tmp=None, csv=None, form=None, shell=None, drive=False,
+                 back=None):
         self.id = secrets.token_urlsafe(18)
         self.owner, self.profile = owner, profile["name"]
-        self.line = "brightspace.py " + " ".join(map(shell_word, argv))
+        script = DRIVE_SCRIPT if drive else HERE / "brightspace.py"
+        self.line = script.name + " " + " ".join(map(shell_word, argv))
+        self.back = back
         self.action = (form or {}).get("action")
         self.csv, self.tmp, self.shell = csv, tmp, shell     # shell: (the course, the shell) made in
         self.out, self.code, self.started, self.ended = [], None, time.time(), None
-        self.proc = subprocess.Popen([sys.executable, "-u", str(HERE / "brightspace.py"), *argv], cwd=cwd,
+        self.proc = subprocess.Popen([sys.executable, "-u", str(script), *argv], cwd=cwd,
                                      env=dict(session_env(profile), PYTHONUNBUFFERED="1"), text=True,
                                      stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1)
         self.timer = threading.Timer(JOB_LIMIT, self.proc.kill)
@@ -905,7 +913,7 @@ def job_page(job):
     took = int((job.ended or time.time()) - job.started)
     clock = f"{took // 60}:{took % 60:02d}"
     copying = job.line.startswith("brightspace.py copy-quiz")
-    back = f'/quizzes?as={urllib.parse.quote(job.profile)}#{"copy-it" if copying else "make-it"}'
+    back = job.back or f'/quizzes?as={urllib.parse.quote(job.profile)}#{"copy-it" if copying else "make-it"}'
     if job.code is None:
         head = '<meta http-equiv="refresh" content="3">'
         body = (f'<section class="result"><h2>Running, {clock} so far</h2><p><code>{esc(job.line)}</code></p>'
@@ -1649,6 +1657,170 @@ def journal_part(profile, rows, q):
     return out, ""
 
 
+# --- Announcements -----------------------------------------------------------
+# A course's announcements, newest first, five at a time with more a click away;
+# each one deleted by a button, through the API, which deletes them; and a new one
+# posted from Markdown in a box always at the top, now or at a time, through the
+# Announcements tool's own form, since the API refuses to create one: bs-drive's
+# announce, as a job (Artem, 2026-12-09). The bodies are HTML, so the tab runs
+# under the Journal's policy and shows them cleaned.
+
+DRIVE_SCRIPT = HERE / "extras" / "bs-drive" / "bs-drive.py"
+NEWS_STEP = 5
+NEWS_STYLE = """<style>
+.news { border: 1px solid var(--line); border-radius: 8px; background: var(--box); padding: .4rem 1rem .6rem;
+        margin: 0 0 1rem; }
+.news h3 { font-size: 1.05rem; margin: .5rem 0 .2rem; }
+.news .body { border-top: 1px solid var(--line); margin-top: .4rem; padding-top: .2rem; }
+.news .body h1, .news .body h2, .news .body h3 { font-size: 1rem; margin: .6rem 0 .3rem; }
+.news form { display: flex; gap: .6rem; align-items: center; flex-wrap: wrap; margin: .5rem 0 0; }
+.news form label { display: flex; gap: .3rem; align-items: center; margin: 0; font-size: .9rem; color: var(--muted); }
+.status { font-size: .8rem; padding: .05rem .45rem; border-radius: 4px; border: 1px solid var(--line); color: var(--muted); }
+.status.published { color: var(--ok); border-color: var(--ok); }
+.when-row { display: flex; gap: .5rem 1rem; align-items: center; flex-wrap: wrap; }
+.when-row label { display: flex; gap: .35rem; align-items: center; margin: 0; }
+.when-row input[type=datetime-local] { width: auto; }
+</style>"""
+
+
+def news_items(profile, label):
+    """(the course's announcements newest first, its org unit id), as the session reads them."""
+    s = B.open_session(argparse.Namespace(base_url=None, json=False), session=profile["session"])
+    le, _ = s.versions()
+    ou = B.course_site(label, profile["courses"]).ou
+    items = s.api(f"/d2l/api/le/{le}/{ou}/news/") or []
+    return sorted(items, key=lambda n: n.get("StartDate") or "", reverse=True), ou
+
+
+def news_status(n):
+    """published, a draft, or a draft or scheduled: the API reads a draft and one
+    published to appear later alike, not published, with no field between them,
+    so one dated ahead could be either; one dated past can only be a draft
+    (read off 120's, 2026-12-09: Artem's Scratch draft, dated the 31st)."""
+    if n.get("IsPublished"):
+        return "published"
+    start = n.get("StartDate") or ""
+    return ("draft or scheduled" if start > dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S")
+            else "draft")
+
+
+def news_part(profile, rows, form, slots):
+    """The Announcements tab: (its body, no script)."""
+    esc = html.escape
+    labels = labels_of(profile)
+    if not labels:
+        return [f"<p>No courses are listed in {esc(str(profile['courses'] or B.COURSES_FILE))}.</p>"], ""
+    named = {label: name for label, _, name in rows}
+    course = form.get("course") if form.get("course") in labels else labels[0]
+    try:
+        count = max(NEWS_STEP, int(form.get("n") or NEWS_STEP))
+    except ValueError:
+        count = NEWS_STEP
+    me = urllib.parse.quote(profile["name"])
+    hidden = (f'<input type="hidden" name="token" value="{TOKEN}"><input type="hidden" name="as" value="{esc(profile["name"])}">'
+              f'<input type="hidden" name="course" value="{esc(course)}">')
+    out = [NEWS_STYLE,
+           '<form method="get" action="/announcements" class="row"><input type="hidden" name="as" '
+           f'value="{esc(profile["name"])}"><label for="ncourse">Course</label>'
+           f'<select id="ncourse" name="course" onchange="{SWITCH}" style="width:auto">'
+           + options([(x, f"{x} — {named[x]}" if named.get(x) else x) for x in labels], course)
+           + "</select><noscript><button>Show</button></noscript></form>"]
+    when = form.get("when") or "now"
+    out.append('<h2 class="part" id="post-it">A new announcement</h2>'
+               '<form method="post" action="/announce#post-it">' + hidden
+               + '<fieldset><legend>The announcement</legend>'
+               f'<label>Title<input type="text" name="title" required value="{esc(form.get("title", ""))}"></label>'
+               '<label>The text, in Markdown: paragraphs, <code>## headings</code>, <code>- lists</code>, '
+               '<code>**bold**</code>, <code>`code`</code>, links, and fenced programs'
+               f'<textarea name="body" rows="8" required>{esc(form.get("body", ""))}</textarea></label>'
+               '<div class="when-row">'
+               f'<label><input type="radio" name="when" value="now"{" checked" if when != "later" else ""}>Now</label>'
+               f'<label><input type="radio" name="when" value="later"{" checked" if when == "later" else ""}>At</label>'
+               f'<input type="datetime-local" name="start" value="{esc(form.get("start", ""))}"></div>'
+               '<p class="hint">It goes out through the Announcements form in a browser, which takes a minute, on a '
+               "page of its own that shows each step. A student's name is refused, as everywhere here.</p>"
+               '</fieldset><div class="buttons"><button name="action" value="plan">Check, and post nothing</button>'
+               '<button name="action" value="go" class="go">Post</button></div></form>' + slots.get("posted", ""))
+    try:
+        items, _ = news_items(profile, course)
+    except (B.Failed, B.NotLoggedIn, OSError) as e:
+        return out + [f'<p class="bad">{esc(str(e))}</p>'], ""
+    out.append(f'<h2 class="part" id="list-it">Announcements in {esc(course)}</h2>' + slots.get("deleted", ""))
+    if not items:
+        out.append("<p>None yet.</p>")
+    for n in items[:count]:
+        status = news_status(n)
+        body = (n.get("Body") or {}).get("Html") or html.escape((n.get("Body") or {}).get("Text") or "")
+        out.append(f'<div class="news"><h3>{esc(n.get("Title") or "(no title)")}</h3>'
+                   f'<div class="when-row"><span class="status {status.split()[0]}">{status}</span>'
+                   f'<span class="stamp">appears {esc(B.local(n.get("StartDate")) or "now")}'
+                   + (f', gone {esc(B.local(n.get("EndDate")))}' if n.get("EndDate") else "") + "</span></div>"
+                   f'<div class="body">{journal_clean(body)}</div>'
+                   '<form method="post" action="/unannounce#list-it">' + hidden
+                   + f'<input type="hidden" name="id" value="{esc(str(n.get("Id")))}"><input type="hidden" name="n" value="{count}">'
+                   '<label><input type="checkbox" name="sure" required>Yes, delete it</label>'
+                   '<button class="small remove">Delete</button></form></div>')
+    if len(items) > count:
+        out.append(f'<p><a href="/announcements?as={me}&amp;course={urllib.parse.quote(course)}&amp;n={count + NEWS_STEP}'
+                   f'#list-it">Show {min(NEWS_STEP, len(items) - count)} more</a> '
+                   f'<span class="stamp">of {len(items) - count} older</span></p>')
+    return out, ""
+
+
+def run_announce(form, profile, owner=None):
+    """bs-drive's announce for the post form: checked here and run there, a plan
+    at once, a post as a job; (the command line, exit status, output) or the Job."""
+    labels = labels_of(profile)
+    course = form.get("course", "")
+    if course not in labels:
+        raise ValueError(f"{course!r} is not one of your courses")
+    title, body = form.get("title", "").strip(), form.get("body", "").replace("\r\n", "\n")
+    if not title or not body.strip():
+        raise ValueError("an announcement needs a title and its text")
+    ou = B.course_site(course, profile["courses"]).ou
+    argv = ["announce", str(ou), "--title", title]
+    if form.get("when") == "later":
+        try:
+            start = dt.datetime.fromisoformat(form.get("start", "").strip())
+        except ValueError:
+            raise ValueError("At wants a date and a time, or choose Now")
+        if start <= dt.datetime.now():
+            raise ValueError(f"{start:%Y-%m-%d %H:%M} is past; choose Now, or a later time")
+        argv += ["--start", f"{start:%Y-%m-%d %H:%M}"]
+    tmp = tempfile.mkdtemp(prefix="announce-")
+    (pathlib.Path(tmp) / "body.md").write_text(body, encoding="utf-8")
+    argv += ["--body", str(pathlib.Path(tmp) / "body.md")]
+    back = f"/announcements?as={urllib.parse.quote(profile['name'])}&course={urllib.parse.quote(course)}#list-it"
+    if form.get("action") == "go":
+        try:
+            return Job.start(owner, profile, argv + ["--go"], tmp=tmp, form=form, drive=True, back=back)
+        except BaseException:
+            shutil.rmtree(tmp, ignore_errors=True)
+            raise
+    try:
+        env = dict(session_env(profile), BS_HOST=urllib.parse.urlsplit(B.DEFAULT_HOST).hostname or "")
+        if not env["BS_HOST"]:
+            env.pop("BS_HOST")
+        r = subprocess.run([sys.executable, str(DRIVE_SCRIPT), *argv], capture_output=True, text=True,
+                           timeout=300, env=env)
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+    shown = [x if not x.endswith("body.md") else "body.md" for x in argv]
+    return "bs-drive.py " + " ".join(map(shell_word, shown)), r.returncode, (r.stdout + r.stderr).strip()
+
+
+def run_unannounce(form, profile):
+    """delete-announcement for one of the list's buttons."""
+    course = form.get("course", "")
+    if course not in labels_of(profile):
+        raise ValueError(f"{course!r} is not one of your courses")
+    if not form.get("sure"):
+        raise ValueError("tick Yes, delete it beside the button")
+    if not re.fullmatch(r"\d+", form.get("id", "")):
+        raise ValueError("no such announcement")
+    return command(["delete-announcement", course, form["id"], "--go"], profile)
+
+
 class Handler(http.server.BaseHTTPRequestHandler):
     access = None      # an Access, behind Cloudflare Access; None on one's own machine
 
@@ -1710,8 +1882,9 @@ class Handler(http.server.BaseHTTPRequestHandler):
         profile = next((p for p in profiles if p["name"] == q.get("as")), profiles[0])
         # A finished job's link to step 2: the shell it made the quiz in, and the course.
         copy = step_two(profile, q["copy"], q["shell"]) if q.get("copy") and q.get("shell") else None
-        if tab == "journal":
-            # The Journal shows what students wrote: its own form, and no script.
+        if tab in ("journal", "announcements"):
+            # The Journal shows what students wrote, Announcements what was posted:
+            # their own forms, and no script but the session picker's.
             return self.reply(200, page(profiles, profile, tab, q), policy=JOURNAL_POLICY)
         self.reply(200, page(profiles, profile, tab, {"course": q.get("course", "")}, edit=q.get("edit"), copy=copy))
 
@@ -1721,7 +1894,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         except (Refused, OSError, ValueError, B.Failed) as e:
             return self.reply(403, REFUSED.format(why=html.escape(str(e))))
         where = urllib.parse.urlsplit(self.path).path
-        if where not in ("/make", "/setup-quiz", "/copy-quiz", "/defaults", "/checklist"):
+        if where not in ("/make", "/setup-quiz", "/copy-quiz", "/defaults", "/checklist", "/announce", "/unannounce"):
             return self.reply(404, REFUSED.format(why="Nothing is at that address."))
         size = int(self.headers.get("Content-Length") or 0)
         if size > 2_000_000:
@@ -1734,6 +1907,8 @@ class Handler(http.server.BaseHTTPRequestHandler):
         profile = next((p for p in profiles if p["name"] == form.get("as", profiles[0]["name"])), None)
         if profile is None:
             return self.reply(403, REFUSED.format(why=f"You may not act as {html.escape(form.get('as', ''))}."))
+        if where in ("/announce", "/unannounce"):
+            return self.news_post(where, form, profiles, profile)
         slot = {"/make": "made", "/setup-quiz": "made_file", "/copy-quiz": "copied", "/defaults": "saved",
                 "/checklist": "posted"}[where]
         tab = "checklists" if where == "/checklist" else "quizzes"
@@ -1798,6 +1973,35 @@ class Handler(http.server.BaseHTTPRequestHandler):
                       "copies it on, ready as it is.</p>")
         self.reply(200, page(profiles, profile, tab, form, {slot: result(verdict, code == 0, line, output, extra)},
                              edit=edit, copy=copy, fresh=where == "/defaults" and not code))
+
+
+def news_post(self, where, form, profiles, profile):
+    """The Announcements tab's two forms: post one, or delete one."""
+    slot = "posted" if where == "/announce" else "deleted"
+    try:
+        if where == "/announce":
+            ran = run_announce(form, profile, owner=self.email)
+            if isinstance(ran, Job):
+                self.send_response(303)
+                self.send_header("Location", f"/job?id={ran.id}")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+                return
+            line, code, output = ran
+            verdict = "Not posted" if code else "Checked: nothing posted"
+        else:
+            line, code, output = run_unannounce(form, profile)
+            verdict = "Not deleted" if code else "Deleted"
+            form = {k: v for k, v in form.items() if k in ("course", "n")}
+        note = result(verdict, code == 0, line, output)
+    except ValueError as e:
+        note = f'<section class="result"><h2 class="bad">Not run</h2><p>{html.escape(str(e))}</p></section>'
+    except subprocess.TimeoutExpired:
+        note = '<section class="result"><h2 class="bad">Still running after five minutes</h2></section>'
+    self.reply(200, page(profiles, profile, "announcements", form, {slot: note}), policy=JOURNAL_POLICY)
+
+
+Handler.news_post = news_post
 
 
 def main(argv=None):

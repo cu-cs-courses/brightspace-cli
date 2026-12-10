@@ -818,7 +818,7 @@ the only date in it.
 whoever would rather not type them; the rest can follow. Each button runs the
 command the page shows and prints what it printed, so the page checks and
 refuses exactly what the command does. A header says whose session it acts as,
-with a choice of sessions when there is one, and under it are three tabs.
+with a choice of sessions when there is one, and under it are four tabs.
 
 **Checklists**, the first, is `new-checklist`: a name, and items, each a box of
 Markdown and a due date, posted into every course ticked. It starts from the
@@ -886,6 +886,16 @@ What a student wrote is HTML, shown on a page whose other tabs carry the token
 that presses their buttons, so it is rebuilt from a list of tags that only lay
 text out, and the tab's Content-Security-Policy runs no script but the session
 picker's.
+
+**Announcements** is a course's announcements, newest first, five at a time
+with five more a click away, each with its status and its text, and a Delete
+beside it that wants its box ticked first, `delete-announcement` through the
+API. Above them, always, a box for a new one: a title and Markdown, posted now
+or at a time, through the Announcements tool's own form by bs-drive's
+`announce`, since the API refuses to create one, as a job on a page of its own
+that shows each step and the read-back. The API reads a draft and one
+scheduled for later alike, not published, so one dated ahead is shown as
+*draft or scheduled* (Artem, 2026-12-09).
 
     ./brightspace-web.py                      on your own machine, as you; it opens itself
     ./brightspace-web.py --access web.ini     behind Cloudflare Access, as whoever signed in
