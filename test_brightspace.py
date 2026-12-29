@@ -171,6 +171,8 @@ ITEMS = [{"Id": 500, "Name": "Assignment 1", "GradeType": "Numeric", "MaxPoints"
           "AssociatedTool": {"ToolId": 2000, "ToolItemId": 7002}}]
 QUIZZES_MADE = []
 VALUES = {}   # (grade item id, user id) -> the value the API returns
+FEEDBACK = {}  # (folder id, user id) -> the folder feedback the API returns
+NO_FEEDBACK = set()   # user ids whose folder feedback answers 500
 NEWS = [{"Id": 900, "Title": "Class 9, Closing Journal", "StartDate": "2026-09-23T19:21:00.000Z",
          "IsPublished": True, "Body": {"Text": "The dot", "Html": "<h2>The dot</h2>"}},
         {"Id": 901, "Title": "Scratch", "StartDate": "2026-12-31T05:01:00.000Z",
@@ -411,6 +413,10 @@ class H(BaseHTTPRequestHandler):
         if m:
             got = VALUES.get((int(m.group(1)), m.group(2)))
             return self.send(200, got) if got else self.send(404, {"Errors": [{"Message": "Not Found"}]})
+        m = re.fullmatch(r"dropbox/folders/(\d+)/feedback/user/(\d+)", r)
+        if m:
+            got = FEEDBACK.get((int(m.group(1)), m.group(2)))
+            return self.send(200, got) if got else self.send(404, {"Errors": [{"Message": "Not Found"}]})
         # A quiz the run itself created has no attempts and no questions yet.
         m = re.fullmatch(r"quizzes/(\d+)/(attempts|questions)/", r)
         if m and int(m.group(1)) in {x["QuizId"] for x in QUIZZES_MADE}:
@@ -472,6 +478,14 @@ class H(BaseHTTPRequestHandler):
         if mv:
             # Kept as the API returns it: comments in the read shape, and a
             # value sent in any other shape than RichTextInput dropped.
+            kind = next((i.get("GradeType") for i in ITEMS if i["Id"] == int(mv.group(1))), None)
+            if kind == "Text":      # a comment and no points
+                if body.get("GradeObjectType") != 4 or "PointsNumerator" in body or not isinstance(body.get("Text"), str):
+                    return self.send(400, {"title": "JSON Binding Error"})   # the live answer to one with no Text
+                VALUES[(int(mv.group(1)), mv.group(2))] = {
+                    "GradeObjectType": 4, "Comments": stored_rich(body.get("Comments")),
+                    "PrivateComments": stored_rich(body.get("PrivateComments"))}
+                return self.send(200, "", "text/plain")
             if body.get("GradeObjectType") != 1 or not isinstance(body.get("PointsNumerator"), (int, float)):
                 return self.send(400, {"Errors": [{"Message": "Invalid grade value"}]})
             VALUES[(int(mv.group(1)), mv.group(2))] = {
@@ -570,6 +584,17 @@ class H(BaseHTTPRequestHandler):
                 QUIZZES_MADE.append(made)
                 NEXT["made"] += 1
                 return self.send(200, made)
+            mb = re.fullmatch(r"dropbox/folders/(\d+)/feedback/user/(\d+)", r)
+            if mb:
+                # The other way round from every other route: rich text is kept
+                # in the read shape and dropped, with a 200, in the input's.
+                if mb.group(2) in NO_FEEDBACK:
+                    return self.send(500, {"Errors": [{"Message": "no feedback today"}]})
+                f = body.get("Feedback") or {}
+                FEEDBACK[(int(mb.group(1)), mb.group(2))] = {
+                    "Score": body.get("Score"), "IsGraded": body.get("IsGraded"),
+                    "Feedback": {"Text": f.get("Text", ""), "Html": f.get("Html", "")}}
+                return self.send(200, "", "text/plain")
             if r == "dropbox/folders/":
                 if refused_file_types(body):
                     return self.send(400, {"title": "JSON Binding Error"})
@@ -2019,6 +2044,122 @@ if COOKIES_OK:
     run("grade", "240", "Presentation", "--points", "11", "Rita Solberg", ok=False, has=["is out of 10, so 11 cannot go in it"])
     run("grade", "240", "Presentation", "Rita Solberg", ok=False, has=["--max or --points N"])
     run("grade", "240", "Presentation", "--max", "--points", "3", "Rita Solberg", ok=False, has=["--max or --points N"])
+
+# --- feedback: one file, each student their own part -------------------------
+if COOKIES_OK:
+    FOLDERS.append({"Id": 560, "Name": "Assignment 6", "DueDate": None, "IsHidden": False, "TotalUsers": 2,
+                    "TotalUsersWithSubmissions": 2, "Availability": None, "Assessment": {"ScoreDenominator": 10.0}})
+    FOLDERS.append({"Id": 561, "Name": "Practice exam", "DueDate": None, "IsHidden": False, "TotalUsers": 2,
+                    "TotalUsersWithSubmissions": 0, "Availability": None, "Assessment": {"ScoreDenominator": None}})
+    ITEMS.append({"Id": 610, "Name": "Exam 1", "GradeType": "Numeric", "MaxPoints": 50.0,
+                  "Weight": 5.0, "CategoryId": 0, "GradeSchemeUrl": "/x", "IsHidden": False})
+    ITEMS.append({"Id": 611, "Name": "Practice notes", "GradeType": "Text", "CategoryId": 0,
+                  "GradeSchemeUrl": "/x", "IsHidden": False})
+    fb = pathlib.Path(tempfile.mkdtemp())
+    marked = fb / "a6.md"
+    marked.write_text("""My own notes: SECRET-NOTE.
+
+## Common notes
+
+### {{off-by-one}}
+
+Your loop stops one short: `i < n` visits `0` through `n-1`.
+
+## Feedback
+
+### Rita Solberg — 92
+
+Clear, and **`flag(4)` works**. See [the page](https://example.edu/a6).
+
+- a list
+- of two
+
+```java
+List<String> xs;
+
+int n = 1 & 2;
+```
+
+### Tomas Weber — 70
+
+{{off-by-one}}
+
+The rest is
+fine.
+""")
+    plain = fb / "practice.md"
+    plain.write_text("## Feedback\n\n### Rita Solberg\n\nBoth files compile.\n\n### Tomas Weber\n\nTry `n == 0`.\n")
+    six = ("feedback", "240", str(marked), "--folder", "Assignment 6")
+    run(*six, has=["Rita Solberg: 9.2 of 10, nothing there yet", "Tomas Weber: 7 of 10, nothing there yet",
+                   "**Rita Solberg: Assignment 6 — 92/100**", "Your loop stops one short", "The rest is fine.",
+                   "feedback for 2 students, from a6.md", "nothing sent; --go posts it"], lacks=["SECRET-NOTE", "{{"])
+    fails += bool(FEEDBACK); print("   a plan posts nothing:", not FEEDBACK)
+    run(*six, "--draft", ok=False, has=["--draft goes with --go"])
+    run(*six, "--go", "--draft", "--only", "solberg", has=["drafted for Rita Solberg", "1 student, each read back"], lacks=["Weber"])
+    kept = FEEDBACK[(560, "100001")]
+    fine = kept["IsGraded"] is False and kept["Score"] == 9.2 and (560, "100002") not in FEEDBACK
+    fails += not fine; print("   a draft, for the one named, and nobody else:", fine)
+    run(*six, "--check", ok=False, has=["draft", "matches the marks file", "nothing stored", "1 of 2 match the marks file"])
+    NO_FEEDBACK.add("100002")
+    run(*six, "--go", ok=False, has=["posted for Rita Solberg", "FAILED  Tomas Weber: 500", "1 of 2 students not posted",
+                                     "--only 'Tomas Weber'"])
+    NO_FEEDBACK.clear()
+    run(*six, "--go", has=["posted for Rita Solberg", "posted for Tomas Weber", "2 students, each read back"])
+    kept = FEEDBACK[(560, "100001")]
+    fine = (kept["IsGraded"] is True and "<strong><code>flag(4)</code> works</strong>" in kept["Feedback"]["Html"]
+            and '<a href="https://example.edu/a6">the page</a>' in kept["Feedback"]["Html"]
+            and "<ul><li>a list</li><li>of two</li></ul>" in kept["Feedback"]["Html"]
+            and "<pre><code>List&lt;String&gt; xs;\n\nint n = 1 &amp; 2;</code></pre>" in kept["Feedback"]["Html"]
+            and "Weber" not in kept["Feedback"]["Html"])
+    fails += not fine; print("   published, as HTML, and only their own part:", fine)
+    page = fb / "seen.html"
+    run(*six, "--check", "--html", str(page), has=["published", "2 of 2 match the marks file, on 'Assignment 6'"])
+    fails += "Rita Solberg" not in page.read_text(); print("   and the page of what each student sees:", page.exists())
+    run(*six, has=["Rita Solberg: 9.2 of 10, replaces what is there now"])
+    # What Brightspace changes by itself is no difference; a changed score or text is.
+    h = FEEDBACK[(560, "100001")]["Feedback"]
+    h["Html"] = h["Html"].replace('<a href', '<a rel="noopener" href').replace("</p>\n<ul>", "</p><ul>")
+    FEEDBACK[(560, "100002")]["Score"] = 6.0
+    run(*six, "--check", ok=False, has=["score 6.0, the marks file says 7", "1 of 2 match"])
+    # A grade item: a draft hides the item, and the run after it shows it again.
+    exam = ("feedback", "240", str(marked), "--item", "Exam 1", "--label", "Exam 1 (paper)")
+    item = lambda: next(i for i in ITEMS if i["Id"] == 610)
+    run(*exam, "--go", "--draft", has=["'Exam 1' is now hidden from students", "drafted for Tomas Weber"])
+    fails += not item()["IsHidden"]; print("   the item is hidden:", item()["IsHidden"])
+    run(*exam, has=["the grade item is hidden from students; --go shows it", "Rita Solberg: 46 of 50, replaces what is there now"])
+    run(*exam, "--go", has=["'Exam 1' is visible to students again", "2 students, each read back from 'Exam 1'"])
+    fine = not item()["IsHidden"] and VALUES[(610, "100002")]["PointsNumerator"] == 35.0 \
+        and "Exam 1 (paper) — 70/100" in VALUES[(610, "100002")]["Comments"]["Html"]
+    fails += not fine; print("   shown again, the mark scaled and the comment in:", fine)
+    # A batch with no marks: a folder or a Text item, and never a numeric item.
+    run("feedback", "240", str(plain), "--item", "Exam 1", ok=False, has=["an ungraded batch has no mark to put in 'Exam 1'"])
+    run("feedback", "240", str(plain), "--item", "Practice notes", "--go", has=["posted for Rita Solberg", "2 students"])
+    run("feedback", "240", str(plain), "--folder", "Practice exam", "--go", has=["2 students, each read back"])
+    fine = FEEDBACK[(561, "100002")]["Score"] is None and "<code>n == 0</code>" in VALUES[(611, "100002")]["Comments"]["Html"]
+    fails += not fine; print("   feedback with no mark, in both:", fine)
+    run("feedback", "240", str(marked), "--item", "Practice notes", ok=False, has=["is a Text item, which holds no mark"])
+    run("feedback", "240", str(marked), "--folder", "Practice exam", ok=False, has=["holds no score, and a6.md has marks"])
+    # What stops a run before anything is sent.
+    before = json.dumps([[*k, v] for k, v in FEEDBACK.items()])
+    def refused(text, *has):
+        bad = fb / "bad.md"
+        bad.write_text(text)
+        run("feedback", "240", str(bad), "--folder", "Assignment 6", "--go", ok=False, has=list(has))
+    refused("## Feedback\n\n### Rita Solberg — 90\n\nx\n\n### Tomas Webber — 80\n\ny\n",
+            "nothing sent: Tomas Webber (not on the classlist)")
+    refused("## Feedback\n\n### Rita Solberg — 90\n\nx\n\n### rita solberg — 80\n\ny\n",
+            "more than one section for Rita Solberg and rita solberg")
+    refused("## Feedback\n\n### Rita Solberg — 90\n\nx\n\n### Tomas Weber\n\ny\n", "1 of 2 headings", "carry no mark: Tomas Weber")
+    refused("## Feedback\n\n### Rita Solberg — 90\n\n{{nowhere}}\n", "{{nowhere}}", "defines")
+    refused("## Marks\n\n| Student | Total |\n|---|---|\n| Rita Solberg | **85** |\n\n## Feedback\n\n### Rita Solberg — 90\n\nx\n",
+            "the Marks table and the Feedback headings disagree", "table says 85, heading says 90")
+    refused("## Header\n\n{name}, {grade}\n\n## Feedback\n\n### Rita Solberg — 90\n\nx\n", "names {grade}")
+    refused("Only notes.\n", "no '## Feedback' heading")
+    fine = before == json.dumps([[*k, v] for k, v in FEEDBACK.items()])
+    fails += not fine; print("   and nothing was sent by any of them:", fine)
+    run(*six, "--only", "nobody", ok=False, has=["matched nobody"])
+    run("feedback", "240", str(marked), ok=False, has=["one of the arguments --folder --item is required"])
+    run("feedback", "240", str(fb / "none.md"), "--folder", "Assignment 6", ok=False, has=["none.md"])
 
 # --- deleting: only a quiz with nothing in it --------------------------------
 if COOKIES_OK:

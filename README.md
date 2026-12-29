@@ -3,10 +3,10 @@
 `brightspace.py` reads a course's Brightspace through its API, logged in as
 you: the entries students hand in to, the Journal, submitted files, quizzes,
 grade items, the classlist, checklists. A few commands write — a folder, a
-quiz, a grade item, a checklist — and each one prints what it is about to send
-and reads the result back.
+quiz, a grade item, a checklist, a class's feedback — and each one prints what
+it is about to send and reads the result back.
 
-It is one file, standard library only, plus `lz4` to read a session out of
+It is standard library only, plus `lz4` to read a session out of
 Firefox and PyYAML for `setup-quiz`, which reads a quiz's YAML, and for
 `new-checklist`, whose Markdown is that reader's. Written for
 Commonwealth University's Brightspace, whose CU accounts log in through single
@@ -388,6 +388,8 @@ can be checked the morning of the exam in one command rather than five tabs.
     ./brightspace.py quiz-defaults 120 --set start=14:00 --set end=15:50 --set minutes=8
     ./brightspace.py set-folder 240 'Assignment 5' --show [--submissions keep-all]
     ./brightspace.py grade 240 Presentation --max 'Ada Lovelace' 'Alan Turing' [--go]
+    ./brightspace.py feedback 240 a6.md --folder 'Assignment 6' [--go [--draft]|--check]
+    ./brightspace.py feedback 240 exam1.md --item 'Exam 1' [--go [--draft]|--check]
     ./brightspace.py delete-quiz 230 Untitled --go
     ./brightspace.py delete-quiz 230 3397341 --with-questions --go
     ./brightspace.py delete-folder 240 'Assignment 9' --go
@@ -565,6 +567,51 @@ whenever the list grows. Bare, it prints each student's mark now and the one it
 would set; `--go` writes and reads each back. The route replaces a value whole,
 so the comment a student was given, and the private one, are read first and
 sent back as they were.
+
+**`feedback` posts a whole class's feedback from one Markdown file**, each
+student their own part. You write the comments in your editor, a section per
+student, with the mark out of 100 in the heading:
+
+    ## Feedback
+
+    ### Rita Solberg — 92
+
+    Clear and well tested.
+
+    ### Tomas Weber — 70
+
+    {{off-by-one}}
+
+    Otherwise fine.
+
+The dash before the mark is an em dash. Everything above `## Feedback` stays
+yours: notes, a tally, a rubric. An explanation several students need is
+written once, under a `## Common notes` heading as `### {{off-by-one}}`, and
+goes to each student whose section has a line `{{off-by-one}}`. A file with no
+marks at all, every heading a bare `### Rita Solberg`, posts comments and no
+score. [`marks.py`](marks.py) reads the file, and its first lines show a whole
+one, with the two optional headings.
+
+With `--folder` a student finds it on their submission to that assignment, and
+with `--item`, for an exam with no folder, in Grades as the comment beside the
+mark. The mark goes in with it, scaled to what the folder or the item is out
+of: 92 becomes 9.2 of 10. **It replaces the feedback and the mark already
+there**, and the plan says for whom.
+
+1. Bare, it prints what each student would get, and sends nothing.
+2. `--go --draft` posts it where only you see it, to look at one in the web
+   page; `--only solberg` does that for one student. A grade item has no
+   drafts, so there it hides the whole item from students, and the `--go` that
+   follows shows it again.
+3. `--go` posts it, and reads each one back.
+4. `--check` compares what Brightspace holds with the file, the score and the
+   text; `--html seen.html` writes what each student sees as one page.
+
+A name not on the classlist, two sections for one student, a mark missing from
+one heading, or a `## Marks` table that disagrees with the headings stops the
+run before anything is sent. One student's failure does not stop the others,
+and the run ends with the `--only` that sends the ones left. The file is
+student data: keep it out of this clone and out of any repository.
 
 **`new-item` is a gradebook column**, cloned from a named item — never the
 newest, which is as likely to be the final exam — so its category, points and

@@ -26,13 +26,16 @@
     ./brightspace.py checklists 115-01 ['Week 7']  the checklists, or one's items as new-checklist takes them
     ./brightspace.py new-checklist 115-01 115-02 --name 'Week 7' --item 'Read chapter 3' --due ... [--go]
                                                  one checklist, the same in several courses at once
+    ./brightspace.py feedback 240 a6.md --folder 'Assignment 6' [--go [--draft]|--check]
+                                                 each student's own part of one file of feedback,
+                                                 and their mark, on their submission or a grade item
     ./brightspace.py classlist 240 [--emails]
     ./brightspace.py ping                        keeps the session alive; run it from a timer
     ./brightspace.py keepalive                   pings every session in ~/.config/brightspace/keepalive.ini
     ./brightspace.py logout
 
 Almost everything here reads. The commands that write are new-category,
-set-item, new-item, new-quiz, set-quiz, new-folder, set-folder, grade,
+set-item, new-item, new-quiz, set-quiz, new-folder, set-folder, grade, feedback,
 copy-quiz, delete-quiz, delete-folder and new-checklist, setup through new-folder and
 new-item, and setup-quiz through new-item and new-quiz. They print what they are about to send,
 --dry-run stops before sending, and each reads its object back afterwards and
@@ -85,6 +88,7 @@ import argparse
 import base64
 import collections
 import datetime as dt
+import difflib
 import functools
 import getpass
 import html
@@ -2372,6 +2376,390 @@ def cmd_grade(args):
                       (f"{name}'s comment", text_of((value or {}).get("Comments")),
                        text_of((back or {}).get("Comments")))], "set")
     print(f"\n{len(todo)} set" if todo else "\nnothing to change")
+
+
+# --- feedback: a class's comments, from one Markdown file --------------------
+#
+# marks.py, beside this tool, reads the file; what is here is Brightspace's half
+# of it: the HTML it shows, where one student's feedback lives, and posting it,
+# reading it back and comparing it. A script that delivers feedback by other
+# routes too can import this and use FeedbackPlace and check_feedback itself.
+
+@functools.cache
+def marks_file():
+    """marks.py, as a module: the reader of a file of feedback."""
+    path = pathlib.Path(__file__).resolve().parent / "marks.py"
+    spec = importlib.util.spec_from_file_location("marks", path)
+    mod = importlib.util.module_from_spec(spec)
+    try:
+        spec.loader.exec_module(mod)
+    except FileNotFoundError:
+        raise Failed(f"no {path}: a file of feedback is read by the marks.py beside this tool")
+    return mod
+
+
+def feedback_html(text):
+    """A student's feedback in Markdown, as the HTML Brightspace shows.
+
+    Paragraphs, bullet and numbered lists, fenced code, and inline code, bold,
+    italic and links. Fences are split off first, by marks.blocks, so nothing
+    inside one is touched. The text arrives unwrapped, so a paragraph is one
+    line and a list is one line per item. Everything else is text: a `<` or an
+    `&` is shown as typed. That, the lists and a program's real line breaks are
+    why this is not the quiz files' Markdown, which passes HTML through, has no
+    lists, and writes a program for one cell of a CSV.
+    """
+    def inline(s):
+        # Code spans are set aside first and put back last, so a bold or an
+        # italic run may hold one -- **`flag(4)` prints a flag** -- and nothing
+        # inside a span is read as markup. Splitting the line at the spans
+        # instead left both halves of such a ** unmatched, to be shown as
+        # literal asterisks.
+        codes = []
+
+        def aside(m):
+            codes.append("<code>" + html.escape(m.group(0)[1:-1], quote=False) + "</code>")
+            return f"\x00{len(codes) - 1}\x00"
+
+        s = html.escape(re.sub(r"`[^`]+`", aside, s), quote=False)
+        s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+)\)", r'<a href="\2">\1</a>', s)
+        s = re.sub(r"\*\*(.+?)\*\*", r"<strong>\1</strong>", s)
+        s = re.sub(r"(?<![\w*])\*(?!\s)(.+?)(?<!\s)\*(?![\w*])", r"<em>\1</em>", s)
+        return re.sub(r"\x00(\d+)\x00", lambda m: codes[int(m.group(1))], s)
+
+    out = []
+    for block in marks_file().blocks(text):
+        if block.startswith("```"):
+            _, _, rest = block.partition("\n")
+            code = rest.rpartition("```")[0].rstrip("\n")
+            out.append("<pre><code>" + html.escape(code, quote=False) + "</code></pre>")
+            continue
+        lines = [l for l in block.split("\n") if l.strip()]
+        if lines and all(re.match(r"\s*[-*+]\s+", l) for l in lines):
+            out.append("<ul>" + "".join("<li>" + inline(re.sub(r"^\s*[-*+]\s+", "", l)) + "</li>"
+                                        for l in lines) + "</ul>")
+        elif lines and all(re.match(r"\s*\d+[.)]\s+", l) for l in lines):
+            out.append("<ol>" + "".join("<li>" + inline(re.sub(r"^\s*\d+[.)]\s+", "", l)) + "</li>"
+                                        for l in lines) + "</ol>")
+        else:
+            out.append("<p>" + inline(" ".join(l.strip() for l in lines)) + "</p>")
+    return "\n".join(out)
+
+
+def comparable(html_text):
+    """HTML as Brightspace keeps it and as feedback_html makes it, made equal where
+    only Brightspace's own habits differ: it adds rel="noopener" to every link,
+    re-encodes quotes as entities, and may move the whitespace between tags."""
+    h = re.sub(r'\s+(rel="noopener"|target="_blank")', "", html_text or "")
+    h = html.unescape(h)
+    return re.sub(r">\s+<", "><", h.strip())
+
+
+def leftover_markup(html_text):
+    """Markdown that reached the student as literal characters, such as
+    `int \\*\\*`, backslashes and all, in prose. Code is left out, since `int **`
+    in a code span is right."""
+    prose = re.sub(r"<pre>.*?</pre>|<code>.*?</code>", " ", html_text or "", flags=re.S)
+    prose = html.unescape(re.sub(r"<[^>]+>", " ", prose))
+    return sorted({m for m in re.findall(r"\*\*|```|\{\{|\}\}|\\[*_`\[\]]", prose)})
+
+
+def item_hidden(s, ou, item_id, hidden):
+    """Hide a grade item from students, or show it, and read the flag back.
+
+    The route replaces the whole item, so the item is read first and sent back
+    with one field changed, by item_payload, which keeps what it is attached to
+    and leaves out a weight its category owns. This is the grade item's
+    rehearsal: a value has no draft state, but an item students cannot see is as
+    good as one.
+    """
+    path = f"/d2l/api/le/{s.versions()[0]}/{ou}/grades/{item_id}"
+    full = s.api(path)
+    s.send("PUT", path, item_payload(full, {"IsHidden": bool(hidden)}))
+    back = s.api(path)
+    if bool(back.get("IsHidden")) != bool(hidden):
+        raise Failed(f"{full['Name']!r}: asked for hidden={hidden}, Brightspace kept {back.get('IsHidden')}")
+    if back.get("AssociatedTool") != full.get("AssociatedTool"):
+        raise Failed(f"{full['Name']!r}: its attachment changed from {full.get('AssociatedTool')} "
+                     f"to {back.get('AssociatedTool')}")
+    return back
+
+
+class FeedbackPlace:
+    """Where a batch of feedback goes: an assignment's folder, or a grade item.
+
+    An assignment has a folder, and the feedback lands on the student's
+    submission there. An exam often has none, only a grade item, and the
+    feedback lands as that item's comment, which students read in Grades beside
+    the mark. Either way the same call sets the mark, given out of 100 and
+    scaled to what the folder or the item is out of.
+
+    `draft` is the rehearsal. On a folder, a draft is feedback only the
+    instructor sees. A grade value has no such state, so `begin` hides the item
+    instead, and `finish`, after a run that is not a draft, shows it again.
+
+    Every post is read back, because this API answers 200 and drops what it does
+    not understand. The two routes even want rich text in opposite shapes.
+    """
+
+    def __init__(self, s, ou, folder=None, item=None, draft=False):
+        self.s, self.ou, self.draft = s, ou, draft
+        self.le, _ = s.versions()
+        self.folder = self.item = None
+        if item:
+            found = find_item(s, ou, item)
+            self.item = s.api(f"/d2l/api/le/{self.le}/{ou}/grades/{found['Id']}")
+            self.name, self.points = self.item["Name"], self.item.get("MaxPoints")
+        else:
+            self.folder = find_folder(s, ou, folder)
+            self.name = self.folder["Name"]
+            self.points = (self.folder.get("Assessment") or {}).get("ScoreDenominator")
+
+    def accepts(self, graded):
+        """Refuse a batch this place cannot hold: a Text item holds a comment and
+        no mark, and any other item needs a mark. A folder takes either."""
+        text = self.item is not None and self.item.get("GradeType") == "Text"
+        if self.item is not None and not graded and not text:
+            raise Failed(f"an ungraded batch has no mark to put in {self.name!r}; "
+                         "a numeric grade item needs one. Deliver this batch through a folder, "
+                         "or a Text item (brightspace.py new-item --text).")
+        if text and graded:
+            raise Failed(f"{self.name!r} is a Text item, which holds no mark; this batch has marks.")
+
+    def begin(self, graded):
+        """Before the first post: a draft on a grade item hides the item."""
+        self.accepts(graded)
+        if self.item is not None and self.draft and not self.item.get("IsHidden"):
+            self.item = item_hidden(self.s, self.ou, self.item["Id"], True)
+            print(f"{self.name!r} is now hidden from students; check one in Grades, then "
+                  "send again without --draft to show it.\n")
+
+    def finish(self):
+        """After the last post, when none failed: a published run shows a hidden item."""
+        if self.item is not None and not self.draft and self.item.get("IsHidden"):
+            self.item = item_hidden(self.s, self.ou, self.item["Id"], False)
+            print(f"\n{self.name!r} is visible to students again.")
+
+    def route(self, user_id):
+        """Where one student's mark and feedback live: a grade value, or folder feedback."""
+        if self.item is not None:
+            return f"/d2l/api/le/{self.le}/{self.ou}/grades/{self.item['Id']}/values/{user_id}"
+        return (f"/d2l/api/le/{self.le}/{self.ou}/dropbox/folders/{self.folder['Id']}"
+                f"/feedback/user/{user_id}")
+
+    def score(self, mark):
+        """The mark out of 100, as the folder or item records it."""
+        return None if mark is None or self.points is None else round(mark * float(self.points) / 100, 2)
+
+    def stored(self, user_id):
+        """What Brightspace holds for one student: (score, html, published), or None.
+
+        Published is the folder feedback's IsGraded, which a draft leaves off; on
+        a grade item it is whether the item is visible.
+        """
+        try:
+            back = self.s.api(self.route(user_id))
+        except Failed as e:
+            if str(e).startswith("404 "):
+                return None
+            raise
+        if self.item is not None:
+            rich, score, published = back.get("Comments"), back.get("PointsNumerator"), not self.item.get("IsHidden")
+        else:
+            rich, score, published = back.get("Feedback"), back.get("Score"), bool(back.get("IsGraded"))
+        text = (rich.get("Html") or rich.get("Content") or "") if isinstance(rich, dict) else (rich or "")
+        return score, text, published
+
+    def post(self, user_id, body, mark=None):
+        """One student's feedback, in Markdown, and their mark; Failed if either did not land."""
+        score, path = self.score(mark), self.route(user_id)
+        if self.item is not None:
+            # A grade value takes the documented RichTextInput shape, and its
+            # comments come back with Text empty and Html filled.
+            payload = {"GradeObjectType": 1, "PointsNumerator": score,
+                       "Comments": {"Content": feedback_html(body), "Type": "Html"},
+                       "PrivateComments": {"Content": "", "Type": "Text"}}
+            if self.item.get("GradeType") == "Text":
+                # A Text value, GradeObjectType 4 in D2L's IncomingGradeValue: no
+                # points to send or read back, and a Text of its own, the grade
+                # itself, which is left empty; without the field the call is refused.
+                payload = {k: v for k, v in payload.items() if k != "PointsNumerator"} | {
+                    "GradeObjectType": 4, "Text": ""}
+            method, score_key, text_key = "PUT", "PointsNumerator", "Comments"
+        else:
+            # The folder's feedback route takes rich text in the shape the API
+            # *returns*, the opposite of the folder, quiz and grade routes. Sent
+            # the other way it answers 200 and keeps nothing.
+            payload = {"Score": score, "Feedback": {"Text": body, "Html": feedback_html(body)},
+                       "RubricAssessments": [], "IsGraded": not self.draft, "GradedSymbol": None}
+            method, score_key, text_key = "POST", "Score", "Feedback"
+        self.s.send(method, path, payload)
+        back = self.s.api(path)
+        kept = []
+        if self.item is None and bool(back.get("IsGraded")) != (not self.draft):
+            kept.append(f"IsGraded {back.get('IsGraded')}")
+        got = back.get(score_key)
+        if score is not None and (got is None or abs(float(got) - score) > 0.005):
+            kept.append(f"score {got} for {score}")
+        if not text_of(back.get(text_key)).strip():
+            kept.append("no feedback text")
+        if kept:
+            raise Failed("posted, but read back wrong: " + "; ".join(kept))
+
+
+def check_feedback(place, rows, title, page=None):
+    """What Brightspace holds for each student against what a post would put there.
+
+    `rows` are (name, user id or None, mark, Markdown). Compared: the score,
+    scaled as a post scales it; the text, as the same HTML, less what Brightspace
+    adds by itself; and markdown that reached the page as literal characters. It
+    is said too whether each is published or still a draft. A difference is
+    printed with the first lines that differ. `page` names a file to write what
+    each student sees to, one section each, for a browser: the check that the
+    rendering is right, which comparing text cannot make. True when all match.
+    """
+    points = f"/{place.points:g}" if place.points is not None else ""
+    problems, pages = 0, []
+    width = max(len(name) for name, _, _, _ in rows)
+    for name, user_id, mark, body in rows:
+        if not user_id:
+            print(f"  {name:<{width}}  not on the classlist")
+            problems += 1
+            continue
+        got = place.stored(user_id)
+        if got is None or not (got[1] or "").strip():
+            print(f"  {name:<{width}}  nothing stored")
+            problems += 1
+            continue
+        score, stored_html, published = got
+        expected = place.score(mark)
+        notes = []
+        if expected is not None and (score is None or abs(float(score) - expected) > 0.005):
+            notes.append(f"score {score}, the marks file says {expected:g}")
+        want, have = comparable(feedback_html(body)), comparable(stored_html)
+        if want != have:
+            diff = list(difflib.unified_diff(re.sub(r"><", ">\n<", want).split("\n"),
+                                             re.sub(r"><", ">\n<", have).split("\n"),
+                                             "the marks file", "Brightspace", lineterm="", n=0))
+            notes.append("text differs:\n      " + "\n      ".join(diff[2:10]))
+        stray = leftover_markup(stored_html)
+        if stray:
+            notes.append("literal markup: " + " ".join(stray))
+        state = "published" if published else "draft"
+        shown = f"{float(score):g}{points}" if score is not None else "no score"
+        print(f"  {name:<{width}}  {shown:>8}  {state:<9}  "
+              + ("; ".join(notes) if notes else "matches the marks file"))
+        problems += bool(notes)
+        pages.append((name, shown, state, stored_html))
+    print(f"\n{len(rows) - problems} of {len(rows)} match the marks file, on {place.name!r}.")
+    if page:
+        out, title = pathlib.Path(page).expanduser(), html.escape(f"{title}: what Brightspace holds")
+        body = "".join(f"<section><h2>{html.escape(n)} &middot; {html.escape(sc)} &middot; {st}</h2>{h}</section>"
+                       for n, sc, st, h in pages)
+        out.write_text("<!doctype html><meta charset=\"utf-8\"><title>" + title + "</title>"
+                       "<style>body{font:15px/1.45 sans-serif;max-width:46em;margin:2em auto;padding:0 1em}"
+                       "section{border-top:1px solid #bbb;margin-top:2em}h2{font-size:1.05em}"
+                       "pre{background:#f3f3f3;padding:.6em;overflow-x:auto}</style>"
+                       f"<h1>{title}</h1>" + body, encoding="utf-8")
+        print(f"what each student sees: {out}")
+    return not problems
+
+
+def cmd_feedback(args):
+    """Post a class's feedback from one Markdown file, each student their own part.
+
+    The file has a `## Feedback` heading and under it a section per student,
+    `### Rita Solberg — 92`, the mark out of 100, or `### Rita Solberg` alone in
+    a file with no marks at all. Anything above that heading is your own notes.
+    The top of marks.py shows a whole file, common notes included.
+
+    Each section goes to that student alone: on their submission in an assignment
+    folder (--folder), or in the comment of a grade item (--item), for an exam
+    with no folder. The same post sets the mark, scaled to what the folder or the
+    item is out of, and it replaces the feedback and the mark that were there.
+
+    Without --go it prints what each student would get, whether that replaces
+    something, and sends nothing. --go posts, and reads each back. --go --draft
+    posts drafts only you see; on a grade item, which has no drafts, it hides the
+    whole item instead, and the --go that follows shows it. --check compares what
+    Brightspace holds with the file, and sends nothing.
+
+    A name not on the classlist stops the run before anything is sent, since a
+    misspelled name and a missing student look alike.
+    """
+    if args.draft and not args.go:
+        raise Failed("--draft goes with --go: it posts drafts only you see. Bare, nothing is sent at all")
+    if args.html and not args.check:
+        raise Failed("--html goes with --check")
+    M, path = marks_file(), pathlib.Path(args.file).expanduser()
+    if not path.is_file():
+        raise Failed(f"no {path}")
+    sections = M.sections(path)
+    graded = sections[0][1] is not None    # marks.py refuses a file that mixes the two
+    if graded:
+        M.read_marks(path)                 # its Marks table, against its headings
+    if args.only:
+        wanted = [w.strip().lower() for w in args.only.split(",") if w.strip()]
+        sections = [x for x in sections if any(w in x[0].lower() for w in wanted)]
+        if not sections:
+            raise Failed(f"--only {args.only!r} matched nobody in {path.name}")
+    s, ou, _ = course(args)
+    place = FeedbackPlace(s, ou, folder=args.folder, item=args.item, draft=args.draft)
+    place.accepts(graded)
+    if graded and place.points is None:
+        raise Failed(f"{place.name!r} holds no score, and {path.name} has marks: take them off every "
+                     "heading, or give the assignment a score on Brightspace")
+    students, rows, missing = classlist_students(s, ou), [], []
+    template, out_of = M.header_template(path, graded), place.points
+    if out_of is not None and float(out_of).is_integer():
+        out_of = int(out_of)
+    for name, mark, body in sections:
+        u, why = student_named(students, name)
+        if not u:
+            missing.append(f"{name} ({why})")
+            continue
+        rows.append((name, str(u["Identifier"]), mark,
+                     M.header(template, name, args.label or place.name, mark, out_of) + "\n\n" + M.tidy(body)))
+    if missing:
+        raise Failed(f"nothing sent: {'; '.join(missing)}. A heading is First Last, as the classlist has "
+                     "it; --only names the students to go on with")
+    twice = [n for n, count in collections.Counter(uid for _, uid, _, _ in rows).items() if count > 1]
+    if twice:
+        raise Failed("nothing sent: more than one section for "
+                     + "; ".join(" and ".join(n for n, uid, _, _ in rows if uid == t) for t in twice))
+    if args.check:
+        if not check_feedback(place, rows, args.label or place.name, args.html):
+            sys.exit(1)
+        return
+    many = f"{len(rows)} student{'' if len(rows) == 1 else 's'}"
+    if not args.go:
+        for name, uid, mark, body in rows:
+            had = place.stored(uid)
+            there = "replaces what is there now" if had and (had[0] is not None or (had[1] or "").strip()) \
+                else "nothing there yet"
+            score = "" if mark is None else f"{place.score(mark):g} of {out_of}, "
+            print(f"{'=' * 70}\n{name}: {score}{there}\n{'=' * 70}\n{body}\n")
+        print(f"{place.name!r} in {args.course}: feedback for {many}, from {path.name}")
+        if place.item is not None and place.item.get("IsHidden"):
+            print("  the grade item is hidden from students; --go shows it")
+        print("  nothing sent; --go posts it, --go --draft posts it where only you see it")
+        return
+    place.begin(graded)
+    failed = []
+    for name, uid, mark, body in rows:
+        try:
+            place.post(uid, body, mark)
+        except Failed as e:
+            failed.append(name)
+            print(f"FAILED  {name}: {e}")
+        else:
+            print(f"{'drafted for' if args.draft else 'posted for'} {name}")
+    if failed:
+        raise Failed(f"{len(failed)} of {many} not posted. Again, for them alone: --only {', '.join(failed)!r}"
+                     + ("; the grade item stays hidden until a run with no failures"
+                        if place.item is not None and place.item.get("IsHidden") else ""))
+    place.finish()
+    print(f"\n{many}, each read back from {place.name!r}")
 
 
 # --- announcements ----------------------------------------------------------
@@ -5965,6 +6353,22 @@ def main(argv=None):
     x.add_argument("--max", action="store_true", help="the item's full marks")
     x.add_argument("--points", help="this many points instead")
     x.add_argument("--go", action="store_true", help="set them; without it, print the plan")
+    x = with_course("feedback", cmd_feedback,
+                    help="post a class's feedback from one Markdown file, each student their own part",
+                    description=cmd_feedback.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    x.add_argument("file", help="the feedback: a '## Feedback' heading, and '### First Last — 92' per student")
+    where = x.add_mutually_exclusive_group(required=True)
+    where.add_argument("--folder", metavar="NAME", help="the assignment it goes to, on each student's submission")
+    where.add_argument("--item", metavar="NAME", help="the grade item it goes to, as each student's comment")
+    x.add_argument("--label", metavar="TEXT", help="what the first line calls the work (default: the folder's "
+                                                   "or the item's name)")
+    x.add_argument("--only", metavar="NAMES", help="these students only: parts of names, separated by commas")
+    x.add_argument("--draft", action="store_true", help="with --go: where only you see it")
+    way = x.add_mutually_exclusive_group()
+    way.add_argument("--go", action="store_true", help="post it; without it, print what would be posted")
+    way.add_argument("--check", action="store_true", help="compare what Brightspace holds with the file")
+    x.add_argument("--html", metavar="FILE", help="with --check: also write what each student sees, as a page for a "
+                                                  "browser; it names students, so keep it beside the feedback")
     x = with_course("set-folder", cmd_set_folder,
                     help="show an assignment folder to students or hide it, or change what a second submission does",
                     description=cmd_set_folder.__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
