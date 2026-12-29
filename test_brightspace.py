@@ -1039,7 +1039,8 @@ if COOKIES_OK:
             has=['"IPRangeStart": "148.137.150.0"', '"IPRangeEnd": "148.137.150.255"',
                  '"NumberOfAttemptsAllowed": 1', '"TimeLimitValue": 50', '"IsActive": false',
                  "created quiz 'Midterm Part 1', id 77", "no API route creates a question",
-                 "checked on the server: name, start, end, due, attempts, time limit, IP range, password, grade item",
+                 "checked on the server: name, start, end, due, attempts, questions shuffled, paging, auto-publish, "
+                 "time limit, IP range, password, calendar, special access only, grade item",
                  '"Content": ""', '"Shuffle": true', '"IsAutoSetGraded": true'])
     fails += "2026-09-29T16:30:00.000Z" not in t   # 12:30 EDT is 16:30 UTC
     print("   local start time converted to UTC correctly:", "2026-09-29T16:30:00.000Z" in t)
@@ -1364,10 +1365,10 @@ if COOKIES_OK:
     run("setup", "240", "a1", "--site", str(site), ok=False, has=["no assignment before it", "--like"])
     run("setup", "240", "a3", "--site", str(site), ok=False, has=["no entries for a3"])
     run("setup", "240", "a2", "--site", str(site), ok=False, has=["no quoted published: date"])
-    # A course that shows its folders still hides one made before its day.
+    # A course that shows its folders shows one made before its day too; its start keeps hand-ins out.
     run("setup", "240", "a9", "--site", str(site), "--like", "Assignment 7",
-        has=['"IsHidden": true', "on 2099-01-01, when Assignment 9 goes out",
-             "set-folder 240 'Assignment 9' --show"])
+        has=['"IsHidden": false', "VISIBLE: students see Assignment 9 in Assignments now, and can hand in from "
+             "2099-01-01 00:01 until 2099-01-08 23:59:59"])
     run("setup", "240", "a8", "--site", str(site), "--go",
         has=["created folder 'Assignment 8'", "checked on the server: name, hidden, points, due, opens, link",
              "created grade item 'Assignment 8'", "folder's grade item"])
@@ -1468,8 +1469,8 @@ if COOKIES_OK:
         run("setup-quiz", q13, has=["Upload a File -> q13.csv.\n"], lacks=["MSA", "--msa-as-sa"])
         run("setup-quiz", q13, "--go",
             has=["created grade item 'Quiz 13'", "created quiz 'Quiz 13'",
-                 "checked on the server: name, start, end, due, attempts, time limit, IP range, password, grade item, "
-                 "description"], lacks=["no grade item:"])
+                 "checked on the server: name, start, end, due, attempts, questions shuffled, paging, auto-publish, "
+                 "time limit, IP range, password, calendar, special access only, grade item, description"], lacks=["no grade item:"])
         made = QUIZZES_MADE[-1]
         fine = made["GradeItemId"] == ITEMS[-1]["Id"] and ITEMS[-1]["MaxPoints"] == 8.0 and made["AutoExportToGrades"]
         fails += not fine; print("   the quiz sends its scores to the new item, out of 8:", fine)
